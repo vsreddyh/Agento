@@ -824,6 +824,13 @@ internal fun parseTaskListPage(body: String, state: String = "", source: String 
  * array only — any other shape is a parse failure, never a clean empty
  * (#430, #433).
  */
+/** One task change-log entry. `at` is an RFC3339 instant. */
+data class TaskMutation(
+    val taskId: String = "",
+    val op: String = "",
+    val at: String = "",
+)
+
 class TasksApi(context: Context) {
 
     companion object {
@@ -1064,6 +1071,47 @@ class TasksApi(context: Context) {
                     revision = root.optLong("revision", 0L),
                     changed = root.optBoolean("changed", true),
                 )
+            }
+        }
+
+    /**
+     * Change-log rows for one op since an RFC3339 instant, newest first
+     * (#632 Phase E): the 7-day completions chart reads `op=complete`
+     * windowed server-side. The log outlives the 3-day task TTL (90d
+     * retention), so unlike the done list it actually covers the window.
+     */
+    suspend fun mutations(op: String, since: String, limit: Int = 500): Result<Pair<List<TaskMutation>, Boolean>> =
+        withContext(Dispatchers.IO) {
+            val base = base()
+            if (base.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException(ServerEndpoint.UNCONFIGURED))
+            }
+            call("GET", "/api/tasks/mutations?op=${encodeId(op)}&since=${encodeId(since)}&limit=$limit").map { body ->
+                val root = JSONObject(body)
+                val arr = root.optJSONArray("mutations")
+                    ?: throw RuntimeException("Unexpected response shape — the server sent no mutation data.")
+                val out = mutableListOf<TaskMutation>()
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    out.add(
+                        TaskMutation(
+                            taskId = optJsonStr(o, "task_id"),
+                            op = optJsonStr(o, "op"),
+                            at = optJsonStr(o, "at"),
+                        ),
+                    )
+                }
+                out.toList() to root.optBoolean("truncated", false)
+            }.recoverCatching { e ->
+                // Brand-new endpoint, so a 404 means the server predates
+                // it — the update direction is the server's, opposite the
+                // shared 404 arm's app-side guess (and the generic call's
+                // proxy hint). Say so without the 404 tokens, like the
+                // health reads do.
+                if ((e.message ?: "").contains("HTTP 404")) {
+                    throw RuntimeException("This completions endpoint needs a newer server — update the server, then retry.")
+                }
+                throw e
             }
         }
 

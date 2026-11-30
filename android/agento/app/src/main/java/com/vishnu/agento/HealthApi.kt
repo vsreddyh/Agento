@@ -136,6 +136,34 @@ internal fun parseHealthDay(body: String): HealthDay {
     )
 }
 
+/** One weight row: the day's measurement in kg. */
+@Immutable
+data class HealthWeight(
+    val date: String = "",
+    val kg: Double? = null,
+)
+
+internal fun parseHealthWeight(o: JSONObject): HealthWeight? {
+    val date = optJsonStr(o, "date")
+    if (date.isEmpty()) return null
+    if (o.isNull("kg")) return HealthWeight(date, null)
+    return HealthWeight(date, (o.opt("kg") as? Number)?.toDouble())
+}
+
+/** Parses a weight range envelope (`{"ok":true,"weights":[...]}`). Rows
+ * without a date are skipped; a missing envelope throws. */
+internal fun parseHealthWeights(body: String): List<HealthWeight> {
+    val root = runCatching { JSONObject(body) }.getOrNull()
+        ?: throw RuntimeException(HEALTH_SHAPE_ERROR)
+    val arr = root.optJSONArray("weights")
+        ?: throw RuntimeException(HEALTH_SHAPE_ERROR)
+    return buildList {
+        for (i in 0 until arr.length()) {
+            arr.optJSONObject(i)?.let { parseHealthWeight(it)?.let { w -> add(w) } }
+        }
+    }
+}
+
 /** One message for a server that does not speak the health shape. No
  * upgrade direction here: ErrorCard pairs the raw with friendlyError's
  * unexpected-shape arm (check for a newer app), so naming the server
@@ -191,6 +219,36 @@ class HealthApi(context: Context) {
                         throw RuntimeException("HTTP ${response.code}: ${msg.take(200)}")
                     }
                     parseHealthDay(text)
+                }
+            }
+        }
+
+    /** Weight rows for a YYYY-MM-DD window (inclusive), ascending. */
+    suspend fun listWeights(start: String, end: String): Result<List<HealthWeight>> =
+        withContext(Dispatchers.IO) {
+            val base = base()
+            if (base.isEmpty()) {
+                return@withContext Result.failure(IllegalStateException(ServerEndpoint.UNCONFIGURED))
+            }
+            runCatching {
+                val request = Request.Builder()
+                    .url(base + "/api/health/weight?start=" + MoneyApi.encode(start) + "&end=" + MoneyApi.encode(end))
+                    .header("Authorization", "Bearer ${password()}")
+                    .get()
+                    .build()
+                http.newCall(request).execute().use { response ->
+                    val text = response.body?.string() ?: ""
+                    if (!response.isSuccessful) {
+                        // Same pre-Phase-C story as dailySummary: a 404
+                        // names the server update without the 404 tokens.
+                        if (response.code == 404) {
+                            throw RuntimeException("This health endpoint needs a newer server — update the server, then retry.")
+                        }
+                        val detail = runCatching { JSONObject(text).optString("detail", "") }.getOrElse { "" }
+                        val msg = if (detail.isNotBlank()) detail else text
+                        throw RuntimeException("HTTP ${response.code}: ${msg.take(200)}")
+                    }
+                    parseHealthWeights(text)
                 }
             }
         }
