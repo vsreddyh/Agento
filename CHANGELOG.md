@@ -8,6 +8,15 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.15.3]
+- **Projects go HyperOS (#623).** Task cards, section headers and the swipe
+  backdrop are Miuix, the add/edit and delete prompts are Miuix overlay
+  dialogs, and the status picker is a `PrefsSpinner`. Text fields, swipe
+  handling and drag-to-reorder stay as they were; the sort menu stays M3,
+  anchor restyled. Same board,
+  same gestures — new styling. The snooze line takes Miuix primary (the
+  library has no tertiary); verify on device.
+
 ## [9.15.2]
 - **Money goes HyperOS (#623).** Balances, totals and transaction rows are
   Miuix cards and text, account rows press with the HyperOS sink effect,
