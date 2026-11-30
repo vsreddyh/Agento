@@ -17,6 +17,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
@@ -52,6 +54,18 @@ import java.util.Locale
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+// Miuix (HyperOS) design system (#623): aliased where the names collide
+// with the material3 wildcard above.
+import top.yukonga.miuix.kmp.basic.Card as MiuixCard
+import top.yukonga.miuix.kmp.basic.Icon as MiuixIcon
+import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
+import top.yukonga.miuix.kmp.basic.Scaffold as MiuixScaffold
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
+import top.yukonga.miuix.kmp.basic.Text as MiuixText
+import top.yukonga.miuix.kmp.basic.TextButton as MiuixTextButton
+import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 /** Fixed task statuses (#55, #527). Order here is the default sort order:
  * Ongoing → Testing → Paused → Todo → Done. */
 internal val TASK_STATUSES = listOf("Ongoing", "Testing", "Paused", "Todo", "Done")
@@ -460,28 +474,31 @@ internal fun TasksScreen(wc: WindowClass, onMenu: () -> Unit = {}) {
     // The toast card floats top-end over the content (Box overlay, not
     // the bottom-anchored Scaffold slot) so it never shifts the layout.
     Box(modifier = Modifier.fillMaxSize()) {
-    Scaffold(
+    // Miuix scaffold: the M3 snackbar host rides the snackbar slot
+    // unchanged (delete-Undo), and the overlay dialogs composed in the
+    // content below render through the scaffold's popup host.
+    MiuixScaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            TopAppBar(
+            SmallTopAppBar(
+                title = "Projects",
                 navigationIcon = {
-                    IconButton(onClick = onMenu) {
-                        Icon(Icons.Filled.Menu, contentDescription = "Menu")
+                    MiuixIconButton(onClick = onMenu) {
+                        MiuixIcon(Icons.Filled.Menu, contentDescription = "Menu")
                     }
                 },
-                title = { Text("Projects") },
                 actions = {
                     // #62: + starts a new project.
-                    IconButton(
+                    MiuixIconButton(
                         onClick = { editing = ServerProject(status = "Todo") },
                         enabled = !busy,
                     ) {
-                        Icon(Icons.Filled.Add, contentDescription = "New task")
+                        MiuixIcon(Icons.Filled.Add, contentDescription = "New task")
                     }
                     // Never gated, like Task Manager (#578): a tap only
                     // bumps refreshTick for an idempotent list, so it
                     // stays live while a mutation runs.
-                    IconButton(
+                    MiuixIconButton(
                         onClick = { refreshTick++ },
                     ) {
                         // Sync state lives on the button itself (#579):
@@ -503,7 +520,9 @@ internal fun TasksScreen(wc: WindowClass, onMenu: () -> Unit = {}) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box {
-                        TextButton(onClick = { sortOpen = true }) { Text("Sort: ${sort.title}") }
+                        // The sort menu stays M3 (no verified Miuix menu
+                        // counterpart); only its anchor rides the new theme.
+                        MiuixTextButton(text = "Sort: ${sort.title}", onClick = { sortOpen = true })
                         DropdownMenu(expanded = sortOpen, onDismissRequest = { sortOpen = false }) {
                             TaskSort.entries.forEach { s ->
                                 DropdownMenuItem(
@@ -514,10 +533,10 @@ internal fun TasksScreen(wc: WindowClass, onMenu: () -> Unit = {}) {
                         }
                     }
                     if (sort != TaskSort.Manual) {
-                        Text(
+                        MiuixText(
                             "Reordering needs Manual sort",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MiuixTheme.textStyles.footnote2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     }
                 }
@@ -620,81 +639,93 @@ internal fun TasksScreen(wc: WindowClass, onMenu: () -> Unit = {}) {
                 }
             }
         }
-        ToastHost(center = toasts, modifier = Modifier.fillMaxWidth())
-    }
-    }
 
-    val draft = editing
-    if (draft != null) {
-        TaskDialog(
-            initial = draft,
-            isNew = draft.id.isEmpty(),
-            onDismiss = { editing = null },
-            onSave = { saved ->
-                busy = true
-                scope.launch {
-                    if (saved.id.isEmpty()) {
-                        api.create(saved.name, saved.status, saved.note, saved.snoozeAt).fold(
-                            onSuccess = { row ->
-                                ProjectSnooze.remember(context, row)
-                                editing = null; refreshTick++; toast(Toasts.TASK_SAVED, ToastKind.Success)
-                            },
-                            onFailure = ::fail,
-                        )
-                    } else {
-                        // Only a *changed* snooze is sent: re-sending an
-                        // unchanged instant would revalidate it against the
-                        // 1-minute lead, so a typo fix near expiry would 422
-                        // for no reason. Leaving Paused still clears it (the
-                        // server does that on the status change as well).
-                        val snoozeArg: String? = when {
-                            saved.status != "Paused" ->
-                                if (draft.snoozeAt.isBlank()) null else ""
-                            saved.snoozeAt == draft.snoozeAt -> null
-                            else -> saved.snoozeAt
+        // Overlay dialogs live INSIDE the scaffold content (not as siblings after it):
+        // OverlayDialog/OverlaySpinnerPreference render through the scaffold popup host.
+        val draft = editing
+        if (draft != null) {
+            TaskDialog(
+                initial = draft,
+                isNew = draft.id.isEmpty(),
+                onDismiss = { editing = null },
+                onSave = { saved ->
+                    busy = true
+                    scope.launch {
+                        if (saved.id.isEmpty()) {
+                            api.create(saved.name, saved.status, saved.note, saved.snoozeAt).fold(
+                                onSuccess = { row ->
+                                    ProjectSnooze.remember(context, row)
+                                    editing = null; refreshTick++; toast(Toasts.TASK_SAVED, ToastKind.Success)
+                                },
+                                onFailure = ::fail,
+                            )
+                        } else {
+                            // Only a *changed* snooze is sent: re-sending an
+                            // unchanged instant would revalidate it against the
+                            // 1-minute lead, so a typo fix near expiry would 422
+                            // for no reason. Leaving Paused still clears it (the
+                            // server does that on the status change as well).
+                            val snoozeArg: String? = when {
+                                saved.status != "Paused" ->
+                                    if (draft.snoozeAt.isBlank()) null else ""
+                                saved.snoozeAt == draft.snoozeAt -> null
+                                else -> saved.snoozeAt
+                            }
+                            api.update(saved.id, saved.name, saved.status, saved.note, snoozeArg).fold(
+                                onSuccess = { row ->
+                                    ProjectSnooze.remember(context, row)
+                                    editing = null; refreshTick++; toast(Toasts.TASK_SAVED, ToastKind.Success)
+                                },
+                                onFailure = ::fail,
+                            )
                         }
-                        api.update(saved.id, saved.name, saved.status, saved.note, snoozeArg).fold(
-                            onSuccess = { row ->
-                                ProjectSnooze.remember(context, row)
-                                editing = null; refreshTick++; toast(Toasts.TASK_SAVED, ToastKind.Success)
-                            },
-                            onFailure = ::fail,
-                        )
+                        busy = false
                     }
-                    busy = false
-                }
-            },
-            saving = busy,
-        )
-    }
+                },
+                saving = busy,
+            )
+        }
 
-    // Permanent server-side (no trash), so the swipe only opens this prompt.
-    // Yes runs the same delete as before, Undo included; No leaves the row
-    // exactly where it was.
-    val deleteTarget = deleting
-    if (deleteTarget != null) {
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete project?") },
-            text = {
-                Text(
+        // Permanent server-side (no trash), so the swipe only opens this prompt.
+        // Yes runs the same delete as before, Undo included; No leaves the row
+        // exactly where it was.
+        val deleteTarget = deleting
+        if (deleteTarget != null) {
+            OverlayDialog(
+                title = "Delete project?",
+                show = true,
+                onDismissRequest = { deleting = null },
+            ) {
+                MiuixText(
                     "“${deleteTarget.name.ifEmpty { "(untitled)" }}” will be " +
                         "permanently deleted.",
                 )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        deleting = null
-                        doDelete(deleteTarget)
-                    },
-                    enabled = !busy,
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleting = null }) { Text("Cancel") }
-            },
-        )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    MiuixTextButton(
+                        text = "Cancel",
+                        onClick = { deleting = null },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(20.dp))
+                    MiuixTextButton(
+                        text = "Delete",
+                        onClick = {
+                            deleting = null
+                            doDelete(deleteTarget)
+                        },
+                        enabled = !busy,
+                        colors = MiuixButtonDefaults.textButtonColorsPrimary(),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+
+        ToastHost(center = toasts, modifier = Modifier.fillMaxWidth())
+    }
     }
 }
 
@@ -714,20 +745,20 @@ private fun SectionHeader(
             .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(
+        MiuixIcon(
             imageVector = if (expanded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowRight,
             contentDescription = if (expanded) "Collapse $status" else "Expand $status",
         )
         Spacer(modifier = Modifier.width(6.dp))
-        Text(
+        MiuixText(
             status,
-            style = MaterialTheme.typography.titleSmall,
+            style = MiuixTheme.textStyles.subtitle,
             modifier = Modifier.weight(1f),
         )
-        Text(
+        MiuixText(
             "$count",
-            style = MaterialTheme.typography.labelMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MiuixTheme.textStyles.footnote1,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
     }
 }
@@ -737,9 +768,10 @@ private fun SectionHeader(
 @Composable
 private fun SwipeBackground(state: SwipeToDismissBoxState) {
     val direction = state.dismissDirection
+    val scheme = MiuixTheme.colorScheme
     val container = when (direction) {
-        SwipeToDismissBoxValue.StartToEnd -> MaterialTheme.colorScheme.errorContainer
-        SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.secondaryContainer
+        SwipeToDismissBoxValue.StartToEnd -> scheme.errorContainer
+        SwipeToDismissBoxValue.EndToStart -> scheme.secondaryContainer
         SwipeToDismissBoxValue.Settled -> Color.Transparent
     }
     Row(
@@ -752,19 +784,19 @@ private fun SwipeBackground(state: SwipeToDismissBoxState) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (direction == SwipeToDismissBoxValue.StartToEnd) {
-            Icon(
+            MiuixIcon(
                 Icons.Filled.Delete,
                 contentDescription = "Delete",
-                tint = MaterialTheme.colorScheme.onErrorContainer,
+                tint = scheme.onErrorContainer,
             )
         } else {
             Spacer(modifier = Modifier.width(24.dp))
         }
         if (direction == SwipeToDismissBoxValue.EndToStart) {
-            Icon(
+            MiuixIcon(
                 Icons.Filled.Edit,
                 contentDescription = "Edit",
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                tint = scheme.onSecondaryContainer,
             )
         } else {
             Spacer(modifier = Modifier.width(24.dp))
@@ -850,7 +882,9 @@ internal fun TaskCard(
                 gesturesEnabled = swipeEnabled,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Card(
+                // Static card: the row is not tappable (swipe edits,
+                // swipe deletes, long-press drags), so no press feedback.
+                MiuixCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .then(dragModifier),
@@ -860,32 +894,34 @@ internal fun TaskCard(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
+                            MiuixText(
                                 task.name.ifEmpty { "(untitled)" },
-                                style = MaterialTheme.typography.bodyLarge,
+                                style = MiuixTheme.textStyles.body1,
                                 maxLines = 2,
                             )
                             if (task.note.isNotEmpty()) {
-                                Text(
+                                MiuixText(
                                     task.note,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     maxLines = 3,
                                 )
                             }
                             if (task.snoozeAt.isNotBlank()) {
-                                Text(
+                                MiuixText(
                                     "Snoozed until ${ProjectSnooze.label(task.snoozeAt)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.tertiary,
+                                    style = MiuixTheme.textStyles.footnote2,
+                                    // Miuix has no tertiary: the snooze line
+                                    // takes primary, like income figures do.
+                                    color = MiuixTheme.colorScheme.primary,
                                 )
                             }
                             val ts = shortTime(projectTimeMs(task.updatedAt))
                             if (ts.isNotEmpty()) {
-                                Text(
+                                MiuixText(
                                     "Updated $ts",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MiuixTheme.textStyles.footnote2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                 )
                             }
                         }
@@ -909,7 +945,6 @@ internal fun TaskDialog(
     var name by remember(initial.id) { mutableStateOf(initial.name) }
     var status by remember(initial.id) { mutableStateOf(normalizeStatus(initial.status)) }
     var note by remember(initial.id) { mutableStateOf(initial.note) }
-    var statusOpen by remember { mutableStateOf(false) }
     // Snooze is Paused-only (the server rejects it anywhere else). Both the
     // date and the time are chosen, in that order: the date picker hands its
     // answer to the time picker, and a cancelled second step leaves the
@@ -920,11 +955,20 @@ internal fun TaskDialog(
     var pendingSnoozeDate by remember { mutableStateOf("") }
     var snoozeError by remember { mutableStateOf("") }
     val paused = status.equals("Paused", ignoreCase = true)
-    AlertDialog(
+    // Shown conditionally by the caller, so `show` is a constant true —
+    // the dialog renders through the screen's Miuix scaffold popup host.
+    OverlayDialog(
+        title = if (isNew) "New task" else "Edit task",
+        show = true,
         onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "New task" else "Edit task") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    ) {
+            // Scrollable: name + spinner + snooze + 4-line note can exceed
+            // short screens or large fonts (the M3 AlertDialog text slot
+            // scrolled for free; OverlayDialog content does not).
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
@@ -932,67 +976,51 @@ internal fun TaskDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                ExposedDropdownMenuBox(
-                    expanded = statusOpen,
-                    onExpandedChange = { statusOpen = it },
-                ) {
-                    OutlinedTextField(
-                        value = status,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Status") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = statusOpen) },
-                        modifier = Modifier.fillMaxWidth().menuAnchor(),
-                    )
-                    ExposedDropdownMenu(
-                        expanded = statusOpen,
-                        onDismissRequest = { statusOpen = false },
-                    ) {
-                        TASK_STATUSES.forEach { s ->
-                            DropdownMenuItem(
-                                text = { Text(s) },
-                                onClick = { status = s; statusOpen = false },
-                            )
-                        }
-                    }
-                }
+                PrefsSpinner(
+                    title = "Status",
+                    value = status,
+                    options = TASK_STATUSES.map { it to it },
+                    onPick = { status = it },
+                )
                 if (paused) {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
+                            MiuixText(
                                 if (snoozeAt.isBlank()) "Snooze: not set"
                                 else "Snooze: ${ProjectSnooze.label(snoozeAt)}",
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MiuixTheme.textStyles.body2,
                                 modifier = Modifier.weight(1f),
                             )
-                            TextButton(
+                            MiuixTextButton(
+                                text = if (snoozeAt.isBlank()) "Set" else "Change",
                                 onClick = {
                                     snoozeError = ""
                                     pendingSnoozeDate = ProjectSnooze.datePart(snoozeAt)
                                     showSnoozeDate = true
                                 },
-                            ) { Text(if (snoozeAt.isBlank()) "Set" else "Change") }
+                            )
                             if (snoozeAt.isNotBlank()) {
-                                TextButton(onClick = { snoozeAt = ""; snoozeError = "" }) {
-                                    Text("Clear")
-                                }
+                                MiuixTextButton(
+                                    text = "Clear",
+                                    onClick = { snoozeAt = ""; snoozeError = "" },
+                                )
                             }
                         }
                         // The default is a suggestion (6 PM tomorrow), but it
                         // is only stored after both pickers are confirmed.
-                        Text(
+                        MiuixText(
                             "Pick a date, then a time — both are required.",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MiuixTheme.textStyles.footnote2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                         if (snoozeError.isNotEmpty()) {
-                            Text(
+                            MiuixText(
                                 snoozeError,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.error,
+                                style = MiuixTheme.textStyles.footnote2,
+                                color = MiuixTheme.colorScheme.error,
                             )
                         }
                     }
@@ -1005,28 +1033,36 @@ internal fun TaskDialog(
                     maxLines = 4,
                 )
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    onSave(initial.copy(
-                        name = name.trim(),
-                        status = status,
-                        note = note.trim(),
-                        // Leaving Paused clears it server-side too; sending the
-                        // empty string keeps both ends agreeing without a
-                        // second round trip.
-                        snoozeAt = if (paused) snoozeAt else "",
-                    ))
-                },
-                // Gated on !saving: double-tap would create/update twice.
-                enabled = name.isNotBlank() && !saving,
-            ) { Text("Save") }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Cancel") }
-        },
-    )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                MiuixTextButton(
+                    text = "Cancel",
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f),
+                )
+                Spacer(modifier = Modifier.width(20.dp))
+                MiuixTextButton(
+                    text = "Save",
+                    onClick = {
+                        onSave(initial.copy(
+                            name = name.trim(),
+                            status = status,
+                            note = note.trim(),
+                            // Leaving Paused clears it server-side too; sending the
+                            // empty string keeps both ends agreeing without a
+                            // second round trip.
+                            snoozeAt = if (paused) snoozeAt else "",
+                        ))
+                    },
+                    // Gated on !saving: double-tap would create/update twice.
+                    enabled = name.isNotBlank() && !saving,
+                    colors = MiuixButtonDefaults.textButtonColorsPrimary(),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+    }
     if (showSnoozeDate) {
         DueDatePickerDialog(
             initial = pendingSnoozeDate.ifEmpty { ProjectSnooze.datePart(snoozeAt) },
