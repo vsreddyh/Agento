@@ -215,6 +215,19 @@ jobs:
           name: agento-${{ steps.version.outputs.version_name }}-release
           path: android/agento/app/build/outputs/apk/release/*.apk
 
+      # R8 mapping for release diagnostics (#642 review): with shrinking
+      # on, this de-obfuscates the next startup-crash stack trace; with
+      # shrinking off nothing is emitted and the step warns instead of
+      # failing. Main-only like the APK it describes.
+      - name: Upload R8 mapping
+        if: github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@v4
+        with:
+          name: agento-${{ steps.version.outputs.version_name }}-mapping
+          path: android/agento/app/build/outputs/mapping/release/mapping.txt
+          retention-days: 30
+          if-no-files-found: warn
+
       # Publishes the release APK under the repo's Releases page with the
       # CHANGELOG.md section for this version as the notes (human-written —
       # no commit hashes). Only main-branch pushes cut a release so
