@@ -8,6 +8,13 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.20.0]
+- **Health page lands (#632).** A new Health destination shows today at a
+  glance over the Phase C endpoints: calories in/out, protein and fiber
+  against targets (104–143 g protein, 14 g fiber per 1000 kcal), weight
+  against the 65 kg target, sleep, workouts, and sync status with a manual
+  trigger. Missing data reads as not-logged, never zero.
+
 ## [9.19.0]
 - **Money budgets go full client (#632).** Manage budgets from the Money
   screen: create per-category monthly limits, edit limits, delete with a

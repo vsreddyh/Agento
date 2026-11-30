@@ -67,4 +67,17 @@ class FriendlyErrorTest {
         assertEquals("Folders can't be deleted here", folder.title)
         assertTrue(folder.nextStep.contains("VPS"))
     }
+
+    @Test
+    fun `setup next-steps name the Connection section`() {
+        assertTrue(friendlyError("Server URL not configured").nextStep.contains("Settings → Connection"))
+        assertTrue(friendlyError("HTTP 401: unauthorized").nextStep.contains("Settings → Connection"))
+    }
+
+    @Test
+    fun `health pre-Phase-C 404 names the server update, not the app`() {
+        val stale = friendlyError("This health endpoint needs a newer server — update the server, then retry.")
+        assertEquals("Something went wrong", stale.title)
+        assertTrue(stale.nextStep.contains("Details below"))
+    }
 }

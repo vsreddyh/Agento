@@ -205,11 +205,11 @@ fun friendlyError(raw: String): FriendlyError {
         )
         has("server url not configured", "server not configured", "not configured — see settings") -> FriendlyError(
             "Server not set up yet",
-            "Open Settings → Server and enter the server URL and password.",
+            "Open Settings → Connection and enter the server URL and password.",
         )
         has("http 401", "http 403", "unauthorized", "forbidden", "invalid password", "wrong password") -> FriendlyError(
             "Server rejected the password",
-            "Check the password in Settings → Server, save, and retry.",
+            "Check the password in Settings → Connection, save, and retry.",
         )
         has("folder not found") -> FriendlyError(
             "That folder no longer exists",
