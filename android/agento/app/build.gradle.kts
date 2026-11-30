@@ -141,6 +141,11 @@ dependencies {
     implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.4")
     implementation("top.yukonga.miuix.kmp:miuix-preference-android:0.9.4")
 
+    // Charts (Home page, #632 Phase E): Vico 2.5.2 compose + core, the
+    // verified pick — Kotlin 2.4.0 build, pairs with this BOM line.
+    implementation("com.patrykandpatrick.vico:compose:2.5.2")
+    implementation("com.patrykandpatrick.vico:core:2.5.2")
+
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
 

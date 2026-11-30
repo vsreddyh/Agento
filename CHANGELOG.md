@@ -8,6 +8,12 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.21.0]
+- **Home landing (#632).** The app opens on a new Home destination:
+  summary cards per area with links into each section, plus charts fully
+  derived client-side from existing endpoints — 30-day spend, weight
+  trend, 7-day completions. Deep-links still land directly.
+
 ## [9.20.0]
 - **Health page lands (#632).** A new Health destination shows today at a
   glance over the Phase C endpoints: calories in/out, protein and fiber

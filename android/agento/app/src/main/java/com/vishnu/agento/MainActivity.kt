@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Assignment
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -39,11 +40,12 @@ import androidx.lifecycle.compose.LifecycleEventEffect
 import java.util.Locale
 import kotlinx.coroutines.launch
 
-/** Sidebar destinations for the thin phone client (#493, #571): Tasks/Projects,
- * Task Manager, Files, Money, Health and Settings. Chat and the agent-management
- * screens are gone. */
+/** Sidebar destinations for the thin phone client (#493, #571): Home,
+ * Tasks/Projects, Task Manager, Files, Money, Health and Settings. Chat
+ * and the agent-management screens are gone. */
 // #584 TEMP-REMOVE (∃-Mail): no mail entry until the feature returns.
 private enum class Destination(val title: String) {
+    Home("Home"),
     Tasks("Projects"),
     TaskManager("Task Manager"),
     Storage("Files"),
@@ -54,6 +56,7 @@ private enum class Destination(val title: String) {
 }
 
 private fun Destination.icon() = when (this) {
+    Destination.Home -> Icons.Filled.Home
     Destination.Tasks -> Icons.Filled.List
     Destination.TaskManager -> Icons.Filled.Assignment
     Destination.Storage -> Icons.Filled.Folder
@@ -154,7 +157,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background,
                 ) {
-                    var dest by remember { mutableStateOf(Destination.Tasks) }
+                    var dest by remember { mutableStateOf(Destination.Home) }
                     // Widget task tap (#101): land on the Task Manager screen.
                     LaunchedEffect(tasksGen.intValue) {
                         if (tasksGen.intValue > 0) {
@@ -263,6 +266,12 @@ class MainActivity : ComponentActivity() {
                         val wc = windowClassFor(maxWidth)
                         val navContent: @Composable () -> Unit = {
                             when (dest) {
+                                Destination.Home -> HomeScreen(
+                                    onMenu = { scope.launch { drawerState.open() } },
+                                    onOpenMoney = { go(Destination.Money) },
+                                    onOpenHealth = { go(Destination.Health) },
+                                    onOpenTasks = { go(Destination.TaskManager) },
+                                )
                                 Destination.Tasks -> TasksScreen(
                                     wc = wc,
                                     onMenu = { scope.launch { drawerState.open() } },
