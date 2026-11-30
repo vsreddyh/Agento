@@ -639,10 +639,11 @@ fun formatBytes(bytes: Long): String {
  * Read-only option spinner (saved values stay intact; picks write the slug).
  *
  * A [OverlaySpinnerPreference] over (value to label) pairs. A saved value
- * with no offered row (kept from a settings import) renders as a trailing
- * extra row via [unknownLabel] instead of silently selecting the first
- * option — picking it again is a no-op, and the caller's HintLine below
- * explains that the import-kept value still applies.
+ * with no offered row (kept from a settings import, or an archived account
+ * on an old row) renders as a trailing extra row instead of silently
+ * selecting the first option — unless the value is blank, which renders
+ * nothing extra and just waits for a pick. Picking the extra/unknown row
+ * is a no-op; the caller explains below when the value still applies.
  */
 @Composable
 internal fun PrefsSpinner(
@@ -655,7 +656,9 @@ internal fun PrefsSpinner(
 ) {
     val known = options.indexOfFirst { it.first == value }
     val items = options.map { DropdownItem(text = it.second) } +
-        (if (known >= 0) emptyList() else listOf(DropdownItem(text = unknownLabel(value))))
+        // Blank means "nothing picked yet", not an unknown value: no
+        // phantom row, just an empty selection until the user picks.
+        (if (known >= 0 || value.isBlank()) emptyList() else listOf(DropdownItem(text = unknownLabel(value))))
     OverlaySpinnerPreference(
         title = title,
         items = items,

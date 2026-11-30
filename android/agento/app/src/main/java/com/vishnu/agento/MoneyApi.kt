@@ -1,8 +1,10 @@
 package com.vishnu.agento
 
 import android.content.Context
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import androidx.compose.runtime.Immutable
@@ -117,16 +119,84 @@ internal fun parseMoneyTransactions(body: String): MoneyPage {
 internal const val MONEY_SHAPE_ERROR =
     "Unexpected response shape — the server sent no money data. Update the server."
 
+/** A money id echoed back by a write (`{"ok":true,"id":...}`). */
+internal fun parseMoneyId(body: String): String {
+    val root = runCatching { JSONObject(body) }.getOrNull()
+        ?: throw RuntimeException(MONEY_SHAPE_ERROR)
+    return optJsonStr(root, "id").ifEmpty { throw RuntimeException(MONEY_SHAPE_ERROR) }
+}
+
+/** Parses the categories envelope (`{"ok":true,"categories":[...]}`). */
+internal fun parseMoneyCategories(body: String): List<String> {
+    val root = runCatching { JSONObject(body) }.getOrNull()
+        ?: throw RuntimeException(MONEY_SHAPE_ERROR)
+    val arr = root.optJSONArray("categories")
+        ?: throw RuntimeException(MONEY_SHAPE_ERROR)
+    return buildList {
+        for (i in 0 until arr.length()) {
+            arr.optString(i)?.takeIf { it.isNotEmpty() }?.let { add(it) }
+        }
+    }
+}
+
 /** Formats int64 paise as Indian rupees for display only (₹1,234.56).
  * Ledger math stays in paise everywhere else. */
 internal fun formatPaise(paise: Long): String =
     java.text.NumberFormat.getCurrencyInstance(java.util.Locale("en", "IN"))
         .format(paise / 100.0)
 
+/** Parses a rupees string typed into a form into int64 paise. Rejects blanks,
+ * non-numbers, more than 2 decimals (fractional paise), overflow and
+ * anything not strictly positive — the server would 422 those anyway, but
+ * the Save button stays disabled with the forms own hint instead. No float
+ * anywhere: the decimal scale is checked first, then the point shifts.
+ */
+internal fun parseRupeesToPaise(raw: String): Long? {
+    val t = raw.trim()
+    if (t.isEmpty()) return null
+    return try {
+        val bd = java.math.BigDecimal(t)
+        if (bd.scale() > 2) return null
+        val paise = bd.movePointRight(2)
+        if (paise > java.math.BigDecimal(Long.MAX_VALUE)) return null
+        paise.toLong().takeIf { it > 0 }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/** Names *why* an amount field is invalid, so the hint can tell "too
+ * precise" apart from "not a number" and "not positive" instead of blaming
+ * the amount for every shape. Null means the value parses. */
+internal fun rupeesProblem(raw: String): String? {
+    val t = raw.trim()
+    if (t.isEmpty()) return "Enter an amount."
+    val bd = try {
+        java.math.BigDecimal(t)
+    } catch (_: Exception) {
+        return "Enter a number like 250.00."
+    }
+    if (bd.scale() > 2) return "At most 2 decimals — paise don't split."
+    val paise = try {
+        bd.movePointRight(2)
+    } catch (_: ArithmeticException) {
+        return "That amount is too large."
+    }
+    if (paise > java.math.BigDecimal(Long.MAX_VALUE)) return "That amount is too large."
+    if (paise <= java.math.BigDecimal.ZERO) return "Enter an amount above ₹0."
+    return null
+}
+
+/** Paise back to a rupees string for prefilling the amount field. */
+internal fun paiseToRupeesInput(paise: Long): String =
+    java.math.BigDecimal(paise).movePointLeft(2).stripTrailingZeros().toPlainString()
+
 /**
  * Money client over health-api (`/api/money`, same bearer auth as the other
- * health-api clients). Read-only in v1: balances plus a paged transaction
- * list. No log/edit/delete paths exist — those ride the agent's MCP tools.
+ * health-api clients). Reads (balances, paged transactions, accounts,
+ * categories) plus the write verbs the app's Money section needs
+ * (log/edit/delete, idempotent on retry) — the same contract the agent's
+ * miser-money tools speak.
  */
 class MoneyApi(context: Context) {
 
@@ -160,13 +230,44 @@ class MoneyApi(context: Context) {
                 .get()
                 .build()
             http.newCall(request).execute().use { response ->
-                val text = response.body?.string() ?: ""
-                if (!response.isSuccessful) {
-                    throw RuntimeException("HTTP ${response.code}: ${text.take(200)}")
-                }
-                text
+                textOrThrow(response)
             }
         }
+    }
+
+    /** Same as [call] but with a JSON body for the write verbs (POST/PATCH/
+     * DELETE). The server answers `{"detail": ...}` on 4xx, so the thrown
+     * message carries that detail (truncated) instead of the raw envelope —
+     * the app's friendlyError() already knows how to headline HTTP codes. */
+    private fun callJson(method: String, url: String, body: JSONObject?): Result<String> {
+        val base = base()
+        if (base.isEmpty()) {
+            return Result.failure(IllegalStateException(ServerEndpoint.UNCONFIGURED))
+        }
+        return runCatching {
+            val request = Request.Builder()
+                .url(base + url)
+                .header("Authorization", "Bearer ${password()}")
+                .method(
+                    method,
+                    (body ?: JSONObject()).toString()
+                        .toRequestBody("application/json; charset=utf-8".toMediaType()),
+                )
+                .build()
+            http.newCall(request).execute().use { response ->
+                textOrThrow(response)
+            }
+        }
+    }
+
+    private fun textOrThrow(response: okhttp3.Response): String {
+        val text = response.body?.string() ?: ""
+        if (!response.isSuccessful) {
+            val detail = runCatching { JSONObject(text).optString("detail", "") }.getOrElse { "" }
+            val msg = if (detail.isNotBlank()) detail else text
+            throw RuntimeException("HTTP ${response.code}: ${msg.take(200)}")
+        }
+        return text
     }
 
     /** Current per-account balances plus the active total, both in paise. */
@@ -193,4 +294,88 @@ class MoneyApi(context: Context) {
             }
             call(url).mapCatching { parseMoneyTransactions(it) }
         }
+
+    /** Logs one income, expense or transfer row. `date` defaults to today
+     * (IST) server-side when blank. The idempotency key is the caller's:
+     * pass one per log sheet (stable across that sheet's retries) so an
+     * ambiguous failure followed by another Save replays as a no-op instead
+     * of a second row. Returns the stored row id. */
+    suspend fun logTransaction(
+        date: String,
+        amountPaise: Long,
+        type: String,
+        category: String,
+        account: String,
+        sendingTo: String? = null,
+        note: String = "",
+        idempotencyKey: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("date", date)
+            .put("amount_paise", amountPaise)
+            .put("type", type)
+            .put("category", category)
+            .put("account", account)
+            .put("idempotency_key", idempotencyKey)
+        if (!sendingTo.isNullOrBlank()) body.put("sending_to", sendingTo)
+        if (note.isNotBlank()) body.put("note", note)
+        callJson("POST", "/api/money/transactions", body).mapCatching { parseMoneyId(it) }
+    }
+
+    /** Edits one transaction by id; null/absent fields are left alone and
+     * blank values are passed through (the server treats whitespace-only
+     * as no-change, except a note which clears). Returns true when the
+     * row actually changed. */
+    suspend fun editTransaction(
+        id: String,
+        amountPaise: Long? = null,
+        type: String? = null,
+        category: String? = null,
+        account: String? = null,
+        sendingTo: String? = null,
+        date: String? = null,
+        note: String? = null,
+    ): Result<Boolean> = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+        if (amountPaise != null) body.put("amount_paise", amountPaise)
+        if (type != null) body.put("type", type)
+        if (category != null) body.put("category", category)
+        if (account != null) body.put("account", account)
+        if (sendingTo != null) body.put("sending_to", sendingTo)
+        if (date != null) body.put("date", date)
+        if (note != null) body.put("note", note)
+        callJson("PATCH", "/api/money/transactions/${encode(id)}", body).mapCatching {
+            runCatching { JSONObject(it).optBoolean("changed", false) }.getOrDefault(false)
+        }
+    }
+
+    /** Soft-deletes one transaction by id (dry_run=false: the app confirms
+     * first, so it always deletes for real). Returns the deleted count. */
+    suspend fun deleteTransaction(id: String): Result<Int> = withContext(Dispatchers.IO) {
+        callJson("DELETE", "/api/money/transactions/${encode(id)}?dry_run=false", null)
+            .mapCatching {
+                runCatching { JSONObject(it).optInt("deleted", 0) }.getOrDefault(0)
+            }
+    }
+
+    /** All accounts including archived ones (the picker filters archived
+     * itself; the manage UI in phase B needs them). */
+    suspend fun listAccounts(): Result<List<MoneyAccount>> = withContext(Dispatchers.IO) {
+        call("/api/money/accounts?include_archived=true").mapCatching { body ->
+            val root = runCatching { JSONObject(body) }.getOrNull()
+                ?: throw RuntimeException(MONEY_SHAPE_ERROR)
+            val arr = root.optJSONArray("accounts")
+                ?: throw RuntimeException(MONEY_SHAPE_ERROR)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    arr.optJSONObject(i)?.let { parseMoneyAccount(it)?.let { a -> add(a) } }
+                }
+            }
+        }
+    }
+
+    /** The user-managed category set (sorted, `other` included). */
+    suspend fun listCategories(): Result<List<String>> = withContext(Dispatchers.IO) {
+        call("/api/money/categories").mapCatching { parseMoneyCategories(it) }
+    }
 }

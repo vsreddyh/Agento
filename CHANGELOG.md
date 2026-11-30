@@ -8,6 +8,15 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.16.0]
+- **Money transactions go full client (#632).** Log new transactions from either
+  screen, tap a row to edit it, delete with a confirm step — all over the
+  new write endpoints with the same validation as the agent path. Amounts
+  type in rupees and convert to paise with no float in between; Save blocks
+  the obvious client-side misses (the server still has the final say).
+  Archived accounts stay selectable on old rows but never as a new
+  destination. Account creation and the budget views arrive next.
+
 ## [9.15.6]
 - **Medium-width rail goes HyperOS (#623).** The tablet/landscape rail is
   a Miuix `NavigationRail` (it owns its own scroll now). The modal and
