@@ -11,12 +11,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 
 /**
  * Settings → Behaviour (#355): every device-local knob in one place —
@@ -171,11 +170,14 @@ internal fun BehaviourSection(refreshTick: Int = 0) {
         title = "Task refresh",
         subtitle = "How often reminders and snoozed projects re-check.",
     ) {
-        OptionMenu(
-            label = "Refresh every",
-            shown = BehaviourSettings.minutesChoiceLabel(taskMinutes),
+        PrefsSpinner(
+            title = "Refresh every",
+            value = taskMinutes.toString(),
             options = BehaviourSettings.TASK_SYNC_INTERVAL_OPTIONS_MINUTES.map {
                 it.toString() to BehaviourSettings.minutesChoiceLabel(it)
+            },
+            unknownLabel = {
+                it.toLongOrNull()?.let(BehaviourSettings::minutesChoiceLabel) ?: it
             },
             onPick = {
                 it.toLongOrNull()?.let { m ->
@@ -184,6 +186,9 @@ internal fun BehaviourSection(refreshTick: Int = 0) {
                 }
             },
         )
+        if (taskMinutes !in BehaviourSettings.TASK_SYNC_INTERVAL_OPTIONS_MINUTES) {
+            HintLine("Kept from an import: this interval isn't offered above, but it still applies.")
+        }
     }
 
     SectionCard(
@@ -210,11 +215,14 @@ internal fun BehaviourSection(refreshTick: Int = 0) {
                 }
             )
         }
-        OptionMenu(
-            label = "Warn me",
-            shown = BehaviourSettings.leadLabel(leadMinutes),
+        PrefsSpinner(
+            title = "Warn me",
+            value = leadMinutes.toString(),
             options = BehaviourSettings.REMINDER_LEAD_OPTIONS_MINUTES.map {
                 it.toString() to BehaviourSettings.leadLabel(it)
+            },
+            unknownLabel = {
+                it.toLongOrNull()?.let(BehaviourSettings::leadLabel) ?: it
             },
             onPick = {
                 it.toLongOrNull()?.let { m ->
@@ -246,11 +254,14 @@ internal fun BehaviourSection(refreshTick: Int = 0) {
                 updateStartup = it
             },
         )
-        OptionMenu(
-            label = "Check periodically",
-            shown = BehaviourSettings.updateIntervalChoiceLabel(updateHours),
+        PrefsSpinner(
+            title = "Check periodically",
+            value = updateHours.toString(),
             options = BehaviourSettings.UPDATE_INTERVAL_OPTIONS_HOURS.map {
                 it.toString() to BehaviourSettings.updateIntervalChoiceLabel(it)
+            },
+            unknownLabel = {
+                it.toLongOrNull()?.let(BehaviourSettings::updateIntervalChoiceLabel) ?: it
             },
             onPick = {
                 it.toLongOrNull()?.let { h ->
@@ -282,7 +293,10 @@ private fun hasNotifPermission(appCtx: Context): Boolean =
             appCtx, Manifest.permission.POST_NOTIFICATIONS,
         ) == PackageManager.PERMISSION_GRANTED
 
-/** One labelled switch row, the Notifications section's shape reused. */
+/**
+ * One labelled switch row, the Notifications section's shape reused —
+ * a Miuix preference row (title + summary + trailing switch).
+ */
 @Composable
 internal fun SwitchRow(
     text: String,
@@ -290,20 +304,10 @@ internal fun SwitchRow(
     checked: Boolean,
     onChange: (Boolean) -> Unit,
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                text,
-                style = MaterialTheme.typography.bodyMedium,
-                modifier = Modifier.weight(1f),
-            )
-            Switch(checked = checked, onCheckedChange = onChange)
-        }
-        if (sub.isNotEmpty()) {
-            HintLine(sub)
-        }
-    }
+    SwitchPreference(
+        title = text,
+        summary = sub.takeIf { it.isNotEmpty() },
+        checked = checked,
+        onCheckedChange = onChange,
+    )
 }

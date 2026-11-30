@@ -34,14 +34,9 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
@@ -72,14 +67,16 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 // Miuix (HyperOS) design system (#623): aliased so the still-Material3
-// widgets in this file (ToastHost, StatusChip, OptionMenu) keep resolving
-// to androidx without ambiguity.
+// widgets in this file (ToastHost, StatusChip) keep resolving to androidx
+// without ambiguity.
 import top.yukonga.miuix.kmp.basic.Card as MiuixCard
 import top.yukonga.miuix.kmp.basic.CardDefaults as MiuixCardDefaults
+import top.yukonga.miuix.kmp.basic.DropdownItem
 import top.yukonga.miuix.kmp.basic.Icon as MiuixIcon
 import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
 import top.yukonga.miuix.kmp.basic.TextButton as MiuixTextButton
+import top.yukonga.miuix.kmp.preference.OverlaySpinnerPreference
 import top.yukonga.miuix.kmp.theme.ColorSchemeMode
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeController
@@ -96,10 +93,9 @@ import top.yukonga.miuix.kmp.theme.ThemeController
  * - [friendlyError]: maps raw technical failures (HTTP codes, IOExceptions,
  *   gateway messages) to a human title + next step. The raw text is never
  *   shown as the headline; [ErrorCard] tucks it behind Details.
- * - [EmptyState], [SectionCard], [ErrorCard], [HintLine]: Miuix components.
- *   [ToastHost] (custom overlay), [StatusChip] (no Miuix chip exists) and
- *   [OptionMenu] (becomes OverlaySpinnerPreference per screen) stay
- *   Material3 until their screen migrates.
+ * - [EmptyState], [SectionCard], [ErrorCard], [HintLine], [PrefsSpinner]:
+ *   Miuix components. [ToastHost] (custom overlay) and [StatusChip] (no
+ *   Miuix chip exists) stay Material3 until their screen migrates.
  */
 
 // ---------------------------------------------------------------------------
@@ -639,48 +635,36 @@ fun formatBytes(bytes: Long): String {
     return "${"%.1f".format(java.util.Locale.US, bytes / 1_000_000.0)} MB"
 }
 
-/** Read-only option menu (saved values stay intact; picks write the slug). */
-@OptIn(ExperimentalMaterial3Api::class)
+/**
+ * Read-only option spinner (saved values stay intact; picks write the slug).
+ *
+ * A [OverlaySpinnerPreference] over (value to label) pairs. A saved value
+ * with no offered row (kept from a settings import) renders as a trailing
+ * extra row via [unknownLabel] instead of silently selecting the first
+ * option — picking it again is a no-op, and the caller's HintLine below
+ * explains that the import-kept value still applies.
+ */
 @Composable
-internal fun OptionMenu(
-    label: String,
-    shown: String,
+internal fun PrefsSpinner(
+    title: String,
+    value: String,
     options: List<Pair<String, String>>,
+    unknownLabel: (String) -> String = { it },
     onPick: (String) -> Unit,
+    modifier: Modifier = Modifier,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    ExposedDropdownMenuBox(
-        expanded = expanded,
-        onExpandedChange = { expanded = it },
-    ) {
-        OutlinedTextField(
-            value = shown,
-            onValueChange = {},
-            readOnly = true,
-            label = { Text(label) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
-            modifier = Modifier.fillMaxWidth().menuAnchor(),
-        )
-        ExposedDropdownMenu(
-            expanded = expanded,
-            onDismissRequest = { expanded = false },
-        ) {
-            if (options.isEmpty()) {
-                DropdownMenuItem(
-                    text = { Text("No options — reload or check Settings") },
-                    onClick = { expanded = false },
-                    enabled = false,
-                )
-            } else {
-                options.forEach { (value, text) ->
-                    DropdownMenuItem(
-                        text = { Text(text) },
-                        onClick = { onPick(value); expanded = false },
-                    )
-                }
-            }
-        }
-    }
+    val known = options.indexOfFirst { it.first == value }
+    val items = options.map { DropdownItem(text = it.second) } +
+        (if (known >= 0) emptyList() else listOf(DropdownItem(text = unknownLabel(value))))
+    OverlaySpinnerPreference(
+        title = title,
+        items = items,
+        selectedIndex = if (known >= 0) known else items.lastIndex,
+        onSelectedIndexChange = { i ->
+            if (i < options.size) onPick(options[i].first)
+        },
+        modifier = modifier,
+    )
 }
 
 /** A top-bar sync button's icon, shared by Tasks and Task Manager (#578,
