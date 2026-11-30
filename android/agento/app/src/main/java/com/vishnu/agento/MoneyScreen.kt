@@ -28,6 +28,18 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+// Miuix (HyperOS) design system (#623): aliased where the names collide
+// with the material3 wildcard above.
+import top.yukonga.miuix.kmp.basic.Button as MiuixButton
+import top.yukonga.miuix.kmp.basic.Card as MiuixCard
+import top.yukonga.miuix.kmp.basic.Icon as MiuixIcon
+import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
+import top.yukonga.miuix.kmp.basic.Scaffold as MiuixScaffold
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
+import top.yukonga.miuix.kmp.basic.Text as MiuixText
+import top.yukonga.miuix.kmp.basic.TextButton as MiuixTextButton
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.PressFeedbackType
 
 @Composable
 internal fun MoneyScreen(
@@ -74,18 +86,18 @@ internal fun MoneyScreen(
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-    Scaffold(
+    MiuixScaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Money") },
+            SmallTopAppBar(
+                title = "Money",
                 navigationIcon = {
-                    IconButton(onClick = onMenu) {
-                        Icon(Icons.Filled.Menu, contentDescription = "Menu")
+                    MiuixIconButton(onClick = onMenu) {
+                        MiuixIcon(Icons.Filled.Menu, contentDescription = "Menu")
                     }
                 },
                 actions = {
-                    IconButton(onClick = { load() }, enabled = !busy) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
+                    MiuixIconButton(onClick = { load() }, enabled = !busy) {
+                        MiuixIcon(Icons.Filled.Refresh, contentDescription = "Refresh")
                     }
                 },
             )
@@ -107,19 +119,19 @@ internal fun MoneyScreen(
                 )
             }
             if (accounts.isNotEmpty()) {
-                Card(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+                MiuixCard(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
+                        MiuixText(
                             "Total (active)",
-                            style = MaterialTheme.typography.bodyLarge,
+                            style = MiuixTheme.textStyles.body1,
                             modifier = Modifier.weight(1f),
                         )
-                        Text(
+                        MiuixText(
                             formatPaise(totalPaise),
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                            style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.Bold),
                         )
                     }
                 }
@@ -130,8 +142,10 @@ internal fun MoneyScreen(
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
                 items(accounts, key = { it.id }) { account ->
-                    Card(
+                    MiuixCard(
                         onClick = { openAccount = account },
+                        pressFeedbackType = PressFeedbackType.Sink,
+                        showIndication = true,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Row(
@@ -139,9 +153,9 @@ internal fun MoneyScreen(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
+                                MiuixText(
                                     account.name.ifEmpty { "(unnamed account)" },
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    style = MiuixTheme.textStyles.body1,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -153,16 +167,16 @@ internal fun MoneyScreen(
                                     }
                                 }
                                 if (sub.isNotEmpty()) {
-                                    Text(
+                                    MiuixText(
                                         sub,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MiuixTheme.textStyles.footnote2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     )
                                 }
                             }
-                            Text(
+                            MiuixText(
                                 formatPaise(account.balancePaise),
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                                style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.Bold),
                             )
                         }
                     }
@@ -242,13 +256,13 @@ private fun MoneyTransactionsView(
     LaunchedEffect(account.id) { load() }
 
     Box(modifier = Modifier.fillMaxSize()) {
-    Scaffold(
+    MiuixScaffold(
         topBar = {
-            TopAppBar(
-                title = { Text(account.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            SmallTopAppBar(
+                title = account.name,
                 navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                    MiuixIconButton(onClick = onBack) {
+                        MiuixIcon(Icons.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
@@ -256,8 +270,8 @@ private fun MoneyTransactionsView(
                     // in-flight append would discard the appended page
                     // when it lands second (whichever finishes last
                     // wins `rows`).
-                    IconButton(onClick = { load() }, enabled = !busy && !appending) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "Refresh")
+                    MiuixIconButton(onClick = { load() }, enabled = !busy && !appending) {
+                        MiuixIcon(Icons.Filled.Refresh, contentDescription = "Refresh")
                     }
                 },
             )
@@ -285,10 +299,10 @@ private fun MoneyTransactionsView(
                     val n = rows.size
                     "$n transaction" + if (n == 1) "" else "s"
                 }
-                Text(
+                MiuixText(
                     showing,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MiuixTheme.textStyles.footnote2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                 )
             }
@@ -298,7 +312,7 @@ private fun MoneyTransactionsView(
                 contentPadding = PaddingValues(vertical = 8.dp),
             ) {
                 items(rows, key = { it.id }) { row ->
-                    Card(modifier = Modifier.fillMaxWidth()) {
+                    MiuixCard(modifier = Modifier.fillMaxWidth()) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -311,9 +325,9 @@ private fun MoneyTransactionsView(
                                     }
                                     else -> row.category.ifEmpty { row.type }
                                 }
-                                Text(
+                                MiuixText(
                                     title.ifEmpty { "(untitled)" },
-                                    style = MaterialTheme.typography.bodyLarge,
+                                    style = MiuixTheme.textStyles.body1,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -325,10 +339,10 @@ private fun MoneyTransactionsView(
                                     }
                                 }
                                 if (meta.isNotEmpty()) {
-                                    Text(
+                                    MiuixText(
                                         meta,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MiuixTheme.textStyles.footnote2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
                                     )
@@ -339,13 +353,13 @@ private fun MoneyTransactionsView(
                                 "expense" -> "-${formatPaise(row.amountPaise)}"
                                 else -> formatPaise(row.amountPaise)
                             }
-                            Text(
+                            MiuixText(
                                 signed,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                                style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.Bold),
                                 color = when (row.type) {
-                                    "income" -> MaterialTheme.colorScheme.primary
-                                    "expense" -> MaterialTheme.colorScheme.error
-                                    else -> MaterialTheme.colorScheme.onSurface
+                                    "income" -> MiuixTheme.colorScheme.primary
+                                    "expense" -> MiuixTheme.colorScheme.error
+                                    else -> MiuixTheme.colorScheme.onSurface
                                 },
                             )
                         }
@@ -364,12 +378,12 @@ private fun MoneyTransactionsView(
                             if (appending) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             } else {
-                                OutlinedButton(
+                                MiuixButton(
                                     onClick = { load(silent = true, offset = more, append = true) },
                                     enabled = !busy,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
-                                    Text("Show older transactions")
+                                    MiuixText("Show older transactions")
                                 }
                             }
                         } else {
@@ -377,18 +391,17 @@ private fun MoneyTransactionsView(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
+                                MiuixText(
                                     "Couldn't load older transactions.",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.error,
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = MiuixTheme.colorScheme.error,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TextButton(
+                                MiuixTextButton(
+                                    text = "Retry",
                                     onClick = { load(silent = true, offset = more, append = true) },
                                     enabled = !busy,
-                                ) {
-                                    Text("Retry")
-                                }
+                                )
                             }
                         }
                     }
