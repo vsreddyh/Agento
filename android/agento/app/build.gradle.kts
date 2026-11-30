@@ -1,6 +1,7 @@
 plugins {
+    // AGP 9 has built-in Kotlin support; the standalone kotlin-android
+    // plugin is neither needed nor compatible with its new DSL.
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
@@ -22,7 +23,12 @@ val appVersionCode: Int = appVersion.split(".").map(String::toInt).let { (maj, m
 
 android {
     namespace = "com.vishnu.agento"
-    compileSdk = 36
+    // Compose 1.12 and Miuix are compiled against API 37, so the app must
+    // compile against it too (AGP 9.1+ required; AGP 8.13 tops out at 36).
+    // AGP 9's new DSL takes the version through the compileSdk block.
+    compileSdk {
+        version = release(37)
+    }
 
     defaultConfig {
         applicationId = "com.vishnu.agento"
@@ -65,43 +71,51 @@ android {
         }
     }
 
-    // APKs carry the project name + version so downloads and Release assets
-    // are self-describing: agento-0.3.0-release.apk. The in-app updater
-    // (UpdateManager) keys off the "release" substring, which this preserves.
-    applicationVariants.all {
-        val typeName = buildType.name
-        outputs.all {
-            // Cast: AGP 8's public output interface exposes no outputFileName
-            // setter to Kotlin DSL (Groovy-only recipe); the impl has it.
-            // Pinned to AGP 8.9.1 in the root build.gradle.kts.
-            (this as com.android.build.gradle.internal.api.BaseVariantOutputImpl).outputFileName =
-                "agento-$appVersion-$typeName.apk"
-        }
-    }
-
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
-    }
-    kotlinOptions {
-        jvmTarget = "17"
     }
     buildFeatures {
         compose = true
     }
 }
 
+// Built-in Kotlin defaults jvmTarget to compileOptions.targetCompatibility,
+// but pinning it keeps the Kotlin and Java targets from drifting apart.
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
+    }
+}
+
+// APKs carry the project name + version so downloads and Release assets are
+// self-describing: agento-0.3.0-release.apk. The in-app updater (UpdateManager)
+// keys off the "release" substring, which this preserves. AGP 9 removed the
+// legacy `applicationVariants` API; `androidComponents` is its replacement and
+// its public `outputFileName` property is settable from Kotlin DSL.
+androidComponents {
+    onVariants { variant ->
+        variant.outputs.forEach { output ->
+            output.outputFileName.set("agento-$appVersion-${variant.buildType}.apk")
+        }
+    }
+}
+
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+    // Compose 1.12.1 (material3 1.4.0). The Miuix design system (HyperOS)
+    // and the markdown renderer both target this line, so the BOM, the
+    // Kotlin compiler (2.4.21) and every Compose consumer move together.
+    val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(composeBom)
 
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.compose.material3:material3")
-    // Pinned to the compose-bom 2024.12.01 managed version (unversioned
-    // declaration did not resolve on CI). Core holds the common set;
-    // extended holds MenuBook/Description/Tune/History/Folder/Alarm.
-    implementation("androidx.compose.material:material-icons-core:1.7.6")
-    implementation("androidx.compose.material:material-icons-extended:1.7.6")
+    // Icon versions come from the BOM (1.7.8 in this BOM line — verified in
+    // the published BOM pom, which still manages both artifacts). Core holds
+    // the common set; extended holds
+    // MenuBook/Description/Tune/History/Folder/Alarm.
+    implementation("androidx.compose.material:material-icons-core")
+    implementation("androidx.compose.material:material-icons-extended")
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
@@ -115,11 +129,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
 
-    // Markdown chat bubbles (assistant messages). Pinned to 0.33.0: the last
-    // release on Compose 1.7.x matching compose-bom 2024.12.01 (0.34.0 moved
-    // to Compose 1.8). Bump together with the BOM.
-    implementation("com.mikepenz:multiplatform-markdown-renderer-android:0.33.0")
-    implementation("com.mikepenz:multiplatform-markdown-renderer-m3-android:0.33.0")
+    // Markdown chat bubbles (assistant messages). 0.46.0 is the release that
+    // targets Compose 1.12.x + Kotlin 2.4.21, i.e. exactly this BOM and
+    // compiler — bump together with the BOM.
+    implementation("com.mikepenz:multiplatform-markdown-renderer-android:0.46.0")
+    implementation("com.mikepenz:multiplatform-markdown-renderer-m3-android:0.46.0")
 
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")

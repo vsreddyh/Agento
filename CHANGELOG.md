@@ -8,6 +8,14 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.14.1]
+- **Modern Compose toolchain, no intentional UI change.** Kotlin 2.4.21,
+  AGP 9.5.3, Gradle 9.6.0, compileSdk 37 and Compose 1.12.1 (markdown renderer
+  0.46.0) replace the 2024-era stack, unblocking the Miuix (HyperOS) design
+  system in the next release. No app source, storage or server-contract
+  change — but the underlying Compose/M3 runtime is five minors newer, so
+  behavior may differ in places; verify on device.
+
 ## [9.14.0]
 - **Speech settings return under Notifications (#615).** Settings →
   Notifications gains a Speech card — voice picker, rate and pitch for
