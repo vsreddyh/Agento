@@ -38,6 +38,19 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+// Miuix (HyperOS) design system (#623): aliased where the names collide
+// with the material3 wildcard above.
+import top.yukonga.miuix.kmp.basic.Card as MiuixCard
+import top.yukonga.miuix.kmp.basic.Icon as MiuixIcon
+import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
+import top.yukonga.miuix.kmp.basic.Scaffold as MiuixScaffold
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
+import top.yukonga.miuix.kmp.basic.Text as MiuixText
+import top.yukonga.miuix.kmp.basic.TextButton as MiuixTextButton
+import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.utils.PressFeedbackType
 
 /** One folder's cached listing: subfolders first, then files. */
 internal data class DirListing(
@@ -385,23 +398,25 @@ internal fun StorageScreen(onMenu: () -> Unit = {}) {
     // The toast card floats top-end over the content (Box overlay, not
     // the bottom-anchored Scaffold slot) so it never shifts the layout.
     Box(modifier = Modifier.fillMaxSize()) {
-    Scaffold(
+    // The delete confirm below renders through this scaffold's popup host,
+    // so it composes inside the content.
+    MiuixScaffold(
         topBar = {
-            TopAppBar(
-                title = { Text("Files", maxLines = 1) },
+            SmallTopAppBar(
+                title = "Files",
                 navigationIcon = {
-                    IconButton(onClick = onMenu) {
-                        Icon(Icons.Filled.Menu, contentDescription = "Menu")
+                    MiuixIconButton(onClick = onMenu) {
+                        MiuixIcon(Icons.Filled.Menu, contentDescription = "Menu")
                     }
                 },
                 actions = {
-                    IconButton(
+                    MiuixIconButton(
                         onClick = { picker.launch(arrayOf("*/*")) },
                         enabled = !uploading,
                     ) {
-                        Icon(Icons.Filled.CloudUpload, contentDescription = "Upload")
+                        MiuixIcon(Icons.Filled.CloudUpload, contentDescription = "Upload")
                     }
-                    IconButton(
+                    MiuixIconButton(
                         // Refetches the root; open folders refetch from its
                         // landing (pruned to what is still reachable), so a
                         // VPS-deleted parent prunes its whole subtree before
@@ -472,7 +487,7 @@ internal fun StorageScreen(onMenu: () -> Unit = {}) {
                         when (row) {
                             is TreeRow.Dir -> {
                                 val open = row.path in openDirs
-                                Card(
+                                MiuixCard(
                                     onClick = {
                                         if (open) dropSubtree(row.path)
                                         else {
@@ -483,6 +498,8 @@ internal fun StorageScreen(onMenu: () -> Unit = {}) {
                                             loadDir(row.path)
                                         }
                                     },
+                                    pressFeedbackType = PressFeedbackType.Sink,
+                                    showIndication = true,
                                     modifier = Modifier.fillMaxWidth()
                                         .padding(start = (row.depth * 20).dp),
                                 ) {
@@ -490,18 +507,18 @@ internal fun StorageScreen(onMenu: () -> Unit = {}) {
                                         modifier = Modifier.padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Icon(
+                                        MiuixIcon(
                                             if (open) Icons.Filled.KeyboardArrowDown
                                             else Icons.Filled.KeyboardArrowRight,
                                             contentDescription =
                                                 if (open) "Collapse ${row.name}"
                                                 else "Expand ${row.name}",
                                         )
-                                        Icon(Icons.Filled.Folder, contentDescription = null)
+                                        MiuixIcon(Icons.Filled.Folder, contentDescription = null)
                                         Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
+                                        MiuixText(
                                             row.name,
-                                            style = MaterialTheme.typography.bodyLarge,
+                                            style = MiuixTheme.textStyles.body1,
                                             modifier = Modifier.weight(1f),
                                         )
                                         if (row.path in loadingDirs) {
@@ -514,7 +531,7 @@ internal fun StorageScreen(onMenu: () -> Unit = {}) {
                                 }
                             }
                             is TreeRow.File -> {
-                                Card(
+                                MiuixCard(
                                     modifier = Modifier.fillMaxWidth()
                                         .padding(start = (row.depth * 20).dp),
                                 ) {
@@ -522,31 +539,31 @@ internal fun StorageScreen(onMenu: () -> Unit = {}) {
                                         modifier = Modifier.padding(12.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Icon(Icons.Filled.Description, contentDescription = null)
+                                        MiuixIcon(Icons.Filled.Description, contentDescription = null)
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(
+                                            MiuixText(
                                                 row.entry.name,
-                                                style = MaterialTheme.typography.bodyLarge,
+                                                style = MiuixTheme.textStyles.body1,
                                             )
-                                            Text(
+                                            MiuixText(
                                                 humanSize(row.entry.size),
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                style = MiuixTheme.textStyles.footnote1,
+                                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                             )
                                         }
-                                        IconButton(onClick = {
+                                        MiuixIconButton(onClick = {
                                             doDownload(row.dir, row.entry)
                                         }) {
-                                            Icon(
+                                            MiuixIcon(
                                                 Icons.Filled.CloudDownload,
                                                 contentDescription = "Download ${row.entry.name}",
                                             )
                                         }
-                                        IconButton(onClick = {
+                                        MiuixIconButton(onClick = {
                                             deleting = row.dir to row.entry
                                         }) {
-                                            Icon(
+                                            MiuixIcon(
                                                 Icons.Filled.Delete,
                                                 contentDescription = "Delete ${row.entry.name}",
                                             )
@@ -555,10 +572,10 @@ internal fun StorageScreen(onMenu: () -> Unit = {}) {
                                 }
                             }
                             is TreeRow.Empty -> {
-                                Text(
+                                MiuixText(
                                     "This folder is empty",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MiuixTheme.textStyles.footnote1,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     modifier = Modifier.fillMaxWidth()
                                         .padding(
                                             start = (row.depth * 20 + 44).dp,
@@ -572,30 +589,40 @@ internal fun StorageScreen(onMenu: () -> Unit = {}) {
                 }
             }
         }
-        ToastHost(center = toasts, modifier = Modifier.fillMaxWidth())
-    }
-    }
-
-    val target = deleting
-    if (target != null) {
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete file?") },
-            text = {
+        // Delete confirm renders through the scaffold popup host, so it
+        // composes inside the content (not as a sibling after it).
+        val target = deleting
+        if (target != null) {
+            OverlayDialog(
+                title = "Delete file?",
+                show = true,
+                onDismissRequest = { deleting = null },
+            ) {
                 // Names the parent folder: the tree row had indent context,
                 // and IMG_001-style names repeat across folders.
                 val where = if (target.first.isEmpty()) "Exports root"
                 else target.first
-                Text("“${target.second.name}” in $where will be permanently deleted.")
-            },
-            confirmButton = {
-                TextButton(onClick = { doDelete(target.first, target.second) }) {
-                    Text("Delete")
+                MiuixText("“${target.second.name}” in $where will be permanently deleted.")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    MiuixTextButton(
+                        text = "Cancel",
+                        onClick = { deleting = null },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(20.dp))
+                    MiuixTextButton(
+                        text = "Delete",
+                        onClick = { doDelete(target.first, target.second) },
+                        colors = MiuixButtonDefaults.textButtonColorsPrimary(),
+                        modifier = Modifier.weight(1f),
+                    )
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleting = null }) { Text("Cancel") }
-            },
-        )
+            }
+        }
+        ToastHost(center = toasts, modifier = Modifier.fillMaxWidth())
+    }
     }
 }
