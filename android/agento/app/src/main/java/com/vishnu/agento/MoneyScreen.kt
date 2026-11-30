@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
@@ -82,6 +83,10 @@ internal fun MoneyScreen(
     // below alongside the log sheet.
     var managing by remember { mutableStateOf(false) }
     var acctSaving by remember { mutableStateOf(false) }
+    // Manage-categories sheet state; shares the scaffold with the log and
+    // accounts sheets.
+    var managingCats by remember { mutableStateOf(false) }
+    var catSaving by remember { mutableStateOf(false) }
 
     fun fail(e: Throwable) {
         val fe = friendlyError(e.message ?: e.javaClass.simpleName)
@@ -102,9 +107,9 @@ internal fun MoneyScreen(
                     loaded = true
                 },
             )
-            // Categories change rarely and never from this screen (phase B2
-            // owns them), so one load with balances is enough; a failed
-            // fetch is surfaced in the log sheet instead of silently
+            // Categories are user-managed from this screen (manage sheet
+            // below), so every balances load refreshes them; a failed
+            // fetch is surfaced in the sheets instead of silently
             // filing under ["other"].
             MoneyApi(context).listCategories().fold(
                 onSuccess = { categories = it; listsFailed = false },
@@ -204,6 +209,58 @@ internal fun MoneyScreen(
         }
     }
 
+    fun createCat(name: String, onDone: () -> Unit = {}) {
+        if (catSaving) return
+        catSaving = true
+        scope.launch {
+            MoneyApi(context).createCategory(name).fold(
+                onSuccess = {
+                    toasts.toast("Category created.", ToastKind.Success)
+                    load(silent = true)
+                    onDone()
+                },
+                onFailure = { fail(it) },
+            )
+            catSaving = false
+        }
+    }
+
+    fun renameCat(old: String, new: String, onDone: () -> Unit = {}) {
+        if (catSaving) return
+        if (old == new) {
+            toasts.toast("Already up to date — no changes to save.", ToastKind.Info)
+            return
+        }
+        catSaving = true
+        scope.launch {
+            MoneyApi(context).renameCategory(old, new).fold(
+                onSuccess = {
+                    toasts.toast("Category renamed.", ToastKind.Success)
+                    load(silent = true)
+                    onDone()
+                },
+                onFailure = { fail(it) },
+            )
+            catSaving = false
+        }
+    }
+
+    fun deleteCat(name: String, reassignTo: String?, onDone: () -> Unit = {}) {
+        if (catSaving) return
+        catSaving = true
+        scope.launch {
+            MoneyApi(context).deleteCategory(name, reassignTo).fold(
+                onSuccess = {
+                    toasts.toast("Category deleted.", ToastKind.Success)
+                    load(silent = true)
+                    onDone()
+                },
+                onFailure = { fail(it) },
+            )
+            catSaving = false
+        }
+    }
+
     // Account drill-in is in-screen state (not a destination): back returns
     // to balances without touching navigation.
     val open = openAccount
@@ -234,6 +291,9 @@ internal fun MoneyScreen(
                     }
                     MiuixIconButton(onClick = { managing = true }, enabled = !busy) {
                         MiuixIcon(Icons.Filled.ManageAccounts, contentDescription = "Manage accounts")
+                    }
+                    MiuixIconButton(onClick = { managingCats = true }, enabled = !busy) {
+                        MiuixIcon(Icons.Filled.Label, contentDescription = "Manage categories")
                     }
                     MiuixIconButton(onClick = { load() }, enabled = !busy) {
                         MiuixIcon(Icons.Filled.Refresh, contentDescription = "Refresh")
@@ -345,6 +405,20 @@ internal fun MoneyScreen(
                 onEdit = ::editAcct,
                 onToggleArchive = ::toggleArchiveAcct,
                 saving = acctSaving,
+            )
+        }
+        if (managingCats) {
+            val api = remember(context) { MoneyApi(context) }
+            MoneyCategoriesDialog(
+                categories = categories,
+                listsFailed = listsFailed,
+                onReloadLists = { load(silent = true) },
+                onDismiss = { if (!catSaving) managingCats = false },
+                onCreate = ::createCat,
+                onRename = ::renameCat,
+                onPreviewDelete = { name, to -> api.deleteCategoryPreview(name, to) },
+                onDelete = ::deleteCat,
+                saving = catSaving,
             )
         }
         ToastHost(center = toasts, modifier = Modifier.fillMaxWidth())
@@ -1181,6 +1255,253 @@ private fun MoneyAccountsDialog(
                                 // reseeds.
                                 val newOpening = if (openingText.isBlank()) null else openingPaise
                                 onEdit(id, newName, newType, newOpening, close)
+                            }
+                        },
+                        enabled = valid,
+                        colors = MiuixButtonDefaults.textButtonColorsPrimary(),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Manage-categories sheet: create, rename, delete with dry-run preview.
+ * Deletes with references require a reassign target; `other` is the blank
+ * fallback and can neither be renamed nor deleted. The form only closes on
+ * success (via onDone) so a failure keeps the typed values, mirroring the
+ * accounts sheet. Must compose inside a Miuix scaffold.
+ */
+@Composable
+private fun MoneyCategoriesDialog(
+    categories: List<String>,
+    listsFailed: Boolean = false,
+    onReloadLists: () -> Unit = {},
+    onDismiss: () -> Unit,
+    onCreate: (name: String, onDone: () -> Unit) -> Unit,
+    onRename: (old: String, new: String, onDone: () -> Unit) -> Unit,
+    onPreviewDelete: suspend (name: String, reassignTo: String?) -> Result<MoneyApi.CategoryRefs>,
+    onDelete: (name: String, reassignTo: String?, onDone: () -> Unit) -> Unit,
+    saving: Boolean,
+) {
+    val scope = rememberCoroutineScope()
+    var formOpen by remember { mutableStateOf(false) }
+    var editingName by remember { mutableStateOf<String?>(null) }
+    var name by remember { mutableStateOf("") }
+    var deletingName by remember { mutableStateOf<String?>(null) }
+    var preview by remember { mutableStateOf<MoneyApi.CategoryRefs?>(null) }
+    var previewBusy by remember { mutableStateOf(false) }
+    var previewError by remember { mutableStateOf("") }
+    var reassignTo by remember { mutableStateOf("") }
+
+    fun openCreate() {
+        editingName = null
+        name = ""
+        formOpen = true
+    }
+
+    fun openRename(c: String) {
+        editingName = c
+        name = c
+        formOpen = true
+    }
+
+    fun loadPreview(c: String) {
+        previewBusy = true
+        scope.launch {
+            // Guard the landing: a late response for a superseded request
+            // (cancelled, or another category opened since) must not
+            // overwrite the current confirm's counts.
+            val req = c
+            onPreviewDelete(req, null).fold(
+                onSuccess = { if (deletingName == req) preview = it },
+                // Keep the confirm open with the error instead of toasting
+                // from a detached ToastCenter the scaffold never hosts.
+                onFailure = {
+                    if (deletingName == req) {
+                        val fe = friendlyError(it.message ?: it.javaClass.simpleName)
+                        previewError = "${fe.title} — ${fe.nextStep}"
+                    }
+                },
+            )
+            if (deletingName == req) previewBusy = false
+        }
+    }
+
+    fun openDelete(c: String) {
+        deletingName = c
+        preview = null
+        previewError = ""
+        reassignTo = ""
+        loadPreview(c)
+    }
+
+    val hint = if (!formOpen) null else when {
+        name.isBlank() -> "Enter a category name."
+        else -> null
+    }
+    val valid = hint == null && !saving
+
+    OverlayDialog(
+        title = "Manage categories",
+        show = true,
+        onDismissRequest = { if (!saving) onDismiss() },
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val del = deletingName
+            if (listsFailed) {
+                // A failed fetch must never read as "no categories": show
+                // the failure with a retry instead of the empty list.
+                MiuixText("Couldn't load categories — check the connection, then reload.")
+                MiuixTextButton(
+                    text = "Reload lists",
+                    onClick = onReloadLists,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else if (del != null) {
+                if (previewBusy) {
+                    MiuixText("Checking where “$del” is used…")
+                    MiuixTextButton(
+                        text = "Cancel",
+                        onClick = { deletingName = null },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else if (previewError.isNotEmpty()) {
+                    MiuixText(previewError)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MiuixTextButton(
+                            text = "Cancel",
+                            onClick = { deletingName = null },
+                            modifier = Modifier.weight(1f),
+                        )
+                        MiuixTextButton(
+                            text = "Retry",
+                            onClick = {
+                                previewError = ""
+                                loadPreview(del)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                } else {
+                    val p = preview
+                    if (p == null) {
+                        MiuixText("Couldn't load usage for “$del”.")
+                    } else if (p.transactions == 0L && p.budgets == 0L) {
+                        MiuixText("Delete “$del”? Nothing uses it.")
+                    } else {
+                        MiuixText("“$del” is used by ${p.transactions} transactions and ${p.budgets} budgets. Pick where they move.")
+                        PrefsSpinner(
+                            title = "Move to",
+                            value = reassignTo,
+                            options = (categories.filter { it != del } + reassignTo)
+                                .distinct().filter { it.isNotEmpty() }.map { it to it },
+                            onPick = { reassignTo = it },
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MiuixTextButton(
+                            text = "Cancel",
+                            onClick = { deletingName = null },
+                            enabled = !saving,
+                            modifier = Modifier.weight(1f),
+                        )
+                        MiuixTextButton(
+                            text = "Delete",
+                            onClick = {
+                                onDelete(del, reassignTo.ifBlank { null }) { deletingName = null }
+                            },
+                            // Delete requires loaded counts: an unreferenced
+                            // category needs no target, a referenced one
+                            // needs a move-to target. No counts, no confirm.
+                            enabled = !saving && p != null &&
+                                ((p.transactions == 0L && p.budgets == 0L) ||
+                                reassignTo.isNotBlank()),
+                            colors = MiuixButtonDefaults.textButtonColorsPrimary(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            } else if (!formOpen) {
+                MiuixButton(
+                    onClick = ::openCreate,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    MiuixText("New category")
+                }
+                categories.forEach { c ->
+                    MiuixCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                MiuixText(
+                                    c,
+                                    style = MiuixTheme.textStyles.body1,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (c == "other") {
+                                    MiuixText(
+                                        "blank fallback",
+                                        style = MiuixTheme.textStyles.footnote2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
+                            }
+                            if (c != "other") {
+                                MiuixTextButton(
+                                    text = "Rename",
+                                    onClick = { openRename(c) },
+                                    enabled = !saving,
+                                )
+                                MiuixTextButton(
+                                    text = "Delete",
+                                    onClick = { openDelete(c) },
+                                    enabled = !saving,
+                                )
+                            }
+                        }
+                    }
+                }
+                MiuixTextButton(
+                    text = "Done",
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(if (editingName == null) "Name" else "New name") },
+                    placeholder = { Text("groceries") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (hint != null) HintLine(hint)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MiuixTextButton(
+                        text = "Back",
+                        onClick = { formOpen = false },
+                        enabled = !saving,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MiuixTextButton(
+                        text = if (editingName == null) "Create" else "Save",
+                        onClick = {
+                            val close = { formOpen = false }
+                            val edit = editingName
+                            if (edit == null) {
+                                onCreate(name.trim(), close)
+                            } else {
+                                onRename(edit, name.trim(), close)
                             }
                         },
                         enabled = valid,
