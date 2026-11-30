@@ -202,3 +202,26 @@ class RupeesProblemTest {
         assertNull(rupeesProblem("10.50"))
     }
 }
+
+/** Opening-balance parsing for the manage-accounts sheet. */
+class ParseOpeningTest {
+
+    @Test
+    fun `blank means zero`() {
+        assertEquals(0L, parseOpeningToPaise(""))
+        assertEquals(0L, parseOpeningToPaise("   "))
+    }
+
+    @Test
+    fun `signed values parse`() {
+        assertEquals(25000L, parseOpeningToPaise("250.00"))
+        assertEquals(0L, parseOpeningToPaise("0"))
+        assertEquals(-5000L, parseOpeningToPaise("-50"))
+    }
+
+    @Test
+    fun `invalid shapes return null`() {
+        assertNull(parseOpeningToPaise("abc"))
+        assertNull(parseOpeningToPaise("10.555"))
+    }
+}
