@@ -8,6 +8,13 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.15.6]
+- **Medium-width rail goes HyperOS (#623).** The tablet/landscape rail is
+  a Miuix `NavigationRail` (it owns its own scroll now). The modal and
+  permanent drawers have no Miuix counterpart and stay Material, as does
+  the hub badge slot for the day ∃-Mail returns. Verify the rail on a
+  wide screen.
+
 ## [9.15.5]
 - **Files go HyperOS (#623).** The tree rows, top bar and delete confirm
   are Miuix — folders press with the HyperOS sink effect, and the delete

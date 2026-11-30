@@ -7,6 +7,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
@@ -24,6 +25,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+// Miuix (HyperOS) design system (#623): the medium-window rail is Miuix;
+// the modal/permanent drawers have no Miuix counterpart and stay M3.
+import top.yukonga.miuix.kmp.basic.NavigationRail as MiuixNavigationRail
+import top.yukonga.miuix.kmp.basic.NavigationRailItem as MiuixNavigationRailItem
+import top.yukonga.miuix.kmp.basic.Icon as MiuixIcon
+import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import androidx.core.content.edit
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
@@ -313,20 +321,36 @@ class MainActivity : ComponentActivity() {
                             }
                             WindowClass.Medium -> {
                                 Row(modifier = Modifier.fillMaxSize()) {
-                                    NavigationRail {
-                                        RailContent(
-                                            dest = dest,
-                                            // #584 TEMP-REMOVE (∃-Mail).
-                                            // reportsUnread = reportsUnread,
-                                            onDest = { go(it) },
+                                    // The rail's content scrolls as one column,
+                                    // so a weighted spacer inside it collapses:
+                                    // the update button lives below the rail
+                                    // (same surface) instead, pinned like the
+                                    // old M3 rail footer. The divider keeps
+                                    // the bar/content boundary.
+                                    Column(
+                                        modifier = Modifier.fillMaxHeight()
+                                            .background(MiuixTheme.colorScheme.surface),
+                                    ) {
+                                        MiuixNavigationRail(
                                             modifier = Modifier.weight(1f),
-                                        )
-                                        RailUpdateButton(
-                                            updateLabel = updateLabel,
-                                            checking = updateChecking,
-                                            onCheck = ::checkUpdatesNow,
-                                        )
+                                            showDivider = false,
+                                        ) {
+                                            RailContent(
+                                                dest = dest,
+                                                // #584 TEMP-REMOVE (∃-Mail).
+                                                // reportsUnread = reportsUnread,
+                                                onDest = { go(it) },
+                                            )
+                                        }
+                                        Box(modifier = Modifier.padding(bottom = 16.dp)) {
+                                            RailUpdateButton(
+                                                updateLabel = updateLabel,
+                                                checking = updateChecking,
+                                                onCheck = ::checkUpdatesNow,
+                                            )
+                                        }
                                     }
+                                    VerticalDivider()
                                     Box(modifier = Modifier.weight(1f)) { navContent() }
                                 }
                             }
@@ -433,38 +457,25 @@ private fun DrawerList(
     }
 }
 
-/** Compact rail for medium windows (icon-only). */
+/** Compact rail for medium windows (icon-only). The Miuix rail owns its
+ * own scroll, so rows drop straight into its content — no wrapper Column. */
 @Composable
 private fun RailContent(
     dest: Destination,
     onDest: (Destination) -> Unit,
     // #584 TEMP-REMOVE (∃-Mail).
     // reportsUnread: Int? = null,
-    modifier: Modifier = Modifier,
 ) {
-    // Scrollable like the drawer (#105): the rail overflows the same way
-    // on short landscape screens.
-    Column(modifier = modifier.verticalScroll(rememberScrollState())) {
-        Destination.entries.forEach { d ->
-            NavigationRailItem(
-                selected = dest == d,
-                onClick = { onDest(d) },
-                icon = {
-                    Icon(d.icon(), contentDescription = d.title)
-                    // #584 TEMP-REMOVE (∃-Mail unread badge, #365): wrapped
-                    // the icon in a BadgedBox while reports existed.
-                    // val unread = reportsUnread
-                    // if (d == Destination.Reports && unread != null && unread > 0) {
-                    //     BadgedBox(badge = { Badge { Text(if (unread > 99) "99+" else "$unread") } }) {
-                    //         Icon(d.icon(), contentDescription = d.title)
-                    //     }
-                    // } else {
-                    //     Icon(d.icon(), contentDescription = d.title)
-                    // }
-                },
-                label = { Text(d.title) },
-            )
-        }
+    // #584 TEMP-REMOVE (∃-Mail unread badge, #365): the Miuix item takes
+    // the badge in its own slot when reports return.
+    // val unread = reportsUnread
+    Destination.entries.forEach { d ->
+        MiuixNavigationRailItem(
+            selected = dest == d,
+            onClick = { onDest(d) },
+            icon = d.icon(),
+            label = d.title,
+        )
     }
 }
 
@@ -518,7 +529,7 @@ private fun RailUpdateButton(
     onCheck: () -> Unit,
 ) {
     BadgedBox(badge = { if (updateLabel != null) Badge() }) {
-        IconButton(onClick = onCheck) {
+        MiuixIconButton(onClick = onCheck) {
             SyncButtonIcon(
                 spinning = checking,
                 idleDescription = "Check for updates",
