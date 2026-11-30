@@ -159,6 +159,71 @@ internal fun parseMoneyCategoryRefs(body: String): MoneyApi.CategoryRefs {
     )
 }
 
+/** One budget version: the monthly limit for a category in a YYYY-MM month. */
+@Immutable
+data class MoneyBudget(
+    val id: String,
+    val category: String,
+    val month: String,
+    val limitPaise: Long,
+)
+
+internal fun parseMoneyBudget(o: JSONObject): MoneyBudget {
+    val id = optJsonStr(o, "id")
+    val category = optJsonStr(o, "category")
+    val month = optJsonStr(o, "month")
+    val limitRaw = o.opt("monthly_limit_paise")
+    // Fail closed like the other budget parser: a row missing its limit
+    // (or carrying a wrong-typed one) must surface as a load failure with
+    // a retry, never as a ₹0 row — zero and unbudgeted are different.
+    if (id.isEmpty() || category.isEmpty() || month.isEmpty() || limitRaw !is Number) {
+        throw RuntimeException(MONEY_SHAPE_ERROR)
+    }
+    return MoneyBudget(
+        id = id,
+        category = category,
+        month = month,
+        limitPaise = limitRaw.toLong(),
+    )
+}
+
+/** Parses the budgets list envelope (`{"ok":true,"rows":[...]}`). A corrupt
+ * row fails the whole list (surfaced with a retry) rather than rendering a
+ * misleading ₹0 or filter-missing row. */
+internal fun parseMoneyBudgets(body: String): List<MoneyBudget> {
+    val root = runCatching { JSONObject(body) }.getOrNull()
+        ?: throw RuntimeException(MONEY_SHAPE_ERROR)
+    val arr = root.optJSONArray("rows")
+        ?: throw RuntimeException(MONEY_SHAPE_ERROR)
+    return buildList {
+        for (i in 0 until arr.length()) {
+            add(parseMoneyBudget(arr.optJSONObject(i) ?: throw RuntimeException(MONEY_SHAPE_ERROR)))
+        }
+    }
+}
+
+/** Parses a budget delete dry-run envelope. Fails closed: a response
+ * missing the fallback description throws instead of reading as a plain
+ * delete. */
+internal fun parseMoneyBudgetDeletePreview(body: String): MoneyApi.BudgetDeletePreview {
+    val root = runCatching { JSONObject(body) }.getOrNull()
+        ?: throw RuntimeException(MONEY_SHAPE_ERROR)
+    val unbudgeted = root.opt("unbudgeted")
+    val limitRaw = root.opt("monthly_limit_paise")
+    val fallRaw = root.opt("falls_back_to_limit_paise")
+    if (unbudgeted !is Boolean || limitRaw !is Number || fallRaw !is Number) {
+        throw RuntimeException(MONEY_SHAPE_ERROR)
+    }
+    return MoneyApi.BudgetDeletePreview(
+        category = optJsonStr(root, "category").ifEmpty { throw RuntimeException(MONEY_SHAPE_ERROR) },
+        month = optJsonStr(root, "month").ifEmpty { throw RuntimeException(MONEY_SHAPE_ERROR) },
+        limitPaise = limitRaw.toLong(),
+        unbudgeted = unbudgeted,
+        fallsBackToMonth = optJsonStr(root, "falls_back_to_month").ifBlank { null },
+        fallsBackToLimitPaise = fallRaw.toLong(),
+    )
+}
+
 /** Formats int64 paise as Indian rupees for display only (₹1,234.56).
  * Ledger math stays in paise everywhere else. */
 internal fun formatPaise(paise: Long): String =
@@ -490,4 +555,54 @@ class MoneyApi(context: Context) {
             }
             callJson("DELETE", url, null).map { }
         }
+
+    /** All budget versions (newest versions per category+month; the sheet
+     * filters by month client-side). */
+    suspend fun listBudgets(): Result<List<MoneyBudget>> = withContext(Dispatchers.IO) {
+        call("/api/money/budgets").mapCatching { parseMoneyBudgets(it) }
+    }
+
+    /** Files one (category, month) budget version with an integer-paise
+     * monthly limit. Month is YYYY-MM. Returns the new row id. */
+    suspend fun createBudget(category: String, month: String, limitPaise: Long): Result<String> =
+        withContext(Dispatchers.IO) {
+            callJson(
+                "POST", "/api/money/budgets",
+                JSONObject().put("category", category).put("month", month)
+                    .put("monthly_limit_paise", limitPaise),
+            ).mapCatching { parseMoneyId(it) }
+        }
+
+    /** Replaces one budget version's monthly limit. */
+    suspend fun updateBudget(id: String, limitPaise: Long): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            callJson(
+                "PATCH", "/api/money/budgets/${encode(id)}",
+                JSONObject().put("monthly_limit_paise", limitPaise),
+            ).map { }
+        }
+
+    /** Live-deletes a budget by id. The dry-run preview reports what
+     * governs the month after removal (an earlier version or unbudgeted)
+     * and deletes nothing. */
+    data class BudgetDeletePreview(
+        val category: String,
+        val month: String,
+        val limitPaise: Long,
+        val unbudgeted: Boolean,
+        val fallsBackToMonth: String?,
+        val fallsBackToLimitPaise: Long,
+    )
+
+    suspend fun deleteBudgetPreview(id: String): Result<BudgetDeletePreview> =
+        withContext(Dispatchers.IO) {
+            // No dry_run param: the server defaults to true (preview).
+            callJson("DELETE", "/api/money/budgets/${encode(id)}", null)
+                .mapCatching { parseMoneyBudgetDeletePreview(it) }
+        }
+
+    /** Live-deletes one budget version by id. */
+    suspend fun deleteBudget(id: String): Result<Unit> = withContext(Dispatchers.IO) {
+        callJson("DELETE", "/api/money/budgets/${encode(id)}?dry_run=false", null).map { }
+    }
 }
