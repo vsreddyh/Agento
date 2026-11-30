@@ -22,7 +22,6 @@ import android.util.Log
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
@@ -59,6 +58,19 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.viewModelScope
 import com.mikepenz.markdown.m3.Markdown
+// Miuix (HyperOS) design system (#623): aliased where the names collide
+// with the material3 wildcard above.
+import top.yukonga.miuix.kmp.basic.Button as MiuixButton
+import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
+import top.yukonga.miuix.kmp.basic.Card as MiuixCard
+import top.yukonga.miuix.kmp.basic.Icon as MiuixIcon
+import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
+import top.yukonga.miuix.kmp.basic.Scaffold as MiuixScaffold
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
+import top.yukonga.miuix.kmp.basic.Text as MiuixText
+import top.yukonga.miuix.kmp.basic.TextButton as MiuixTextButton
+import top.yukonga.miuix.kmp.preference.ArrowPreference
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -133,21 +145,23 @@ internal fun SettingsScreen(
     // The toast card floats top-end over the content (Box overlay, not
     // the bottom-anchored Scaffold slot) so it never shifts the layout.
     Box(modifier = Modifier.fillMaxSize()) {
-    Scaffold(
+    // Miuix scaffold: the popup host it provides is what the
+    // OverlaySpinnerPreference selectors below render through.
+    MiuixScaffold(
         topBar = {
-            TopAppBar(
+            SmallTopAppBar(
+                title = section?.title ?: "Settings",
                 navigationIcon = {
                     if (section != null) {
-                        IconButton(onClick = onBack) {
-                            Icon(Icons.Filled.ArrowBack, contentDescription = "Back")
+                        MiuixIconButton(onClick = onBack) {
+                            MiuixIcon(Icons.Filled.ArrowBack, contentDescription = "Back")
                         }
                     } else {
-                        IconButton(onClick = onMenu) {
-                            Icon(Icons.Filled.Menu, contentDescription = "Menu")
+                        MiuixIconButton(onClick = onMenu) {
+                            MiuixIcon(Icons.Filled.Menu, contentDescription = "Menu")
                         }
                     }
                 },
-                title = { Text(section?.title ?: "Settings") },
             )
         },
     ) { padding ->
@@ -228,36 +242,42 @@ internal fun SettingsScreen(
                                     PasswordVisualTransformation()
                                 },
                                 trailingIcon = {
-                                    TextButton(onClick = { showPassword = !showPassword }) {
-                                        Text(if (showPassword) "Hide" else "Show")
-                                    }
+                                    MiuixTextButton(
+                                        text = if (showPassword) "Hide" else "Show",
+                                        onClick = { showPassword = !showPassword },
+                                    )
                                 },
                                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                                 keyboardActions = KeyboardActions(onDone = { /* saved via button */ }),
                                 modifier = Modifier.fillMaxWidth(),
                             )
                             /** Saves the server URL + password. */
-                            Button(onClick = {
-                                val prefs = context.getSharedPreferences(
-                                    AgentoApp.PREFS_NAME, android.content.Context.MODE_PRIVATE)
-                                prefs.edit {
-                                    putString(ServerEndpoint.BASE_KEY, state.serverUrl.trim().trimEnd('/'))
-                                    putString(ServerEndpoint.PASSWORD_KEY, state.password.trim())
-                                    // Retired keys are deleted wherever the
-                                    // canonical ones are written (#433):
-                                    // nothing reads them any more, so a
-                                    // stale copy must not survive a save.
-                                    remove("api_base_url")
-                                    remove("server_url")
-                                    remove("auth_token")
-                                }
-                                error = ""
-                                report = null
-                                toasts.toast(Toasts.SERVER_SAVED, ToastKind.Success)
-                            }, enabled = !testing, modifier = Modifier.fillMaxWidth()) {
-                                Text("Save server")
+                            MiuixButton(
+                                onClick = {
+                                    val prefs = context.getSharedPreferences(
+                                        AgentoApp.PREFS_NAME, android.content.Context.MODE_PRIVATE)
+                                    prefs.edit {
+                                        putString(ServerEndpoint.BASE_KEY, state.serverUrl.trim().trimEnd('/'))
+                                        putString(ServerEndpoint.PASSWORD_KEY, state.password.trim())
+                                        // Retired keys are deleted wherever the
+                                        // canonical ones are written (#433):
+                                        // nothing reads them any more, so a
+                                        // stale copy must not survive a save.
+                                        remove("api_base_url")
+                                        remove("server_url")
+                                        remove("auth_token")
+                                    }
+                                    error = ""
+                                    report = null
+                                    toasts.toast(Toasts.SERVER_SAVED, ToastKind.Success)
+                                },
+                                enabled = !testing,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = MiuixButtonDefaults.buttonColorsPrimary(),
+                            ) {
+                                MiuixText("Save server")
                             }
-                            OutlinedButton(
+                            MiuixButton(
                                 onClick = {
                                     testing = true
                                     report = null
@@ -286,7 +306,7 @@ internal fun SettingsScreen(
                                 enabled = !testing,
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                Text(if (testing) "Testing…" else "Test connection")
+                                MiuixText(if (testing) "Testing…" else "Test connection")
                             }
                             if (testing) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -320,7 +340,7 @@ internal fun SettingsScreen(
                                         ),
                                     ) {
                                         RadioButton(selected = themeMode == value, onClick = null)
-                                        Text(text, style = MaterialTheme.typography.bodyMedium)
+                                        MiuixText(text, style = MiuixTheme.textStyles.body2)
                                     }
                                 }
                             }
@@ -358,12 +378,13 @@ internal fun SettingsScreen(
                                     title = "Health Connect isn't responding",
                                     subtitle = "The app is installed but isn't answering — retry the sync. Granting permissions again won't fix this.",
                                 ) {
-                                    Button(
+                                    MiuixButton(
                                         onClick = { viewModel.syncNow() },
                                         enabled = !state.syncing,
                                         modifier = Modifier.fillMaxWidth(),
+                                        colors = MiuixButtonDefaults.buttonColorsPrimary(),
                                     ) {
-                                        Text(if (state.syncing) "Syncing…" else "Retry sync")
+                                        MiuixText(if (state.syncing) "Syncing…" else "Retry sync")
                                     }
                                     if (state.healthPackageInfo.isNotEmpty()) {
                                         HintLine("Health Connect: ${state.healthPackageInfo}")
@@ -387,7 +408,7 @@ internal fun SettingsScreen(
                                         "Health sync needs the Health Connect app before anything else."
                                     },
                                 ) {
-                                    Button(
+                                    MiuixButton(
                                         onClick = {
                                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                                                 ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
@@ -398,8 +419,9 @@ internal fun SettingsScreen(
                                             HealthConnectManager(context).openHealthConnectSettings(context)
                                         },
                                         modifier = Modifier.fillMaxWidth(),
+                                        colors = MiuixButtonDefaults.buttonColorsPrimary(),
                                     ) {
-                                        Text("Install / update Health Connect")
+                                        MiuixText("Install / update Health Connect")
                                     }
                                 }
                             }
@@ -408,7 +430,7 @@ internal fun SettingsScreen(
                                     title = "Allow health data",
                                     subtitle = "Agento can only sync what you approve in Health Connect.",
                                 ) {
-                                    Button(
+                                    MiuixButton(
                                         onClick = {
                                             val mgr = HealthConnectManager(context)
                                             val launched = mgr.requestPermissions(hcRequest)
@@ -418,19 +440,20 @@ internal fun SettingsScreen(
                                             }
                                         },
                                         modifier = Modifier.fillMaxWidth(),
+                                        colors = MiuixButtonDefaults.buttonColorsPrimary(),
                                     ) {
-                                        Text("Grant Health Connect permissions")
+                                        MiuixText("Grant Health Connect permissions")
                                     }
-                                    OutlinedButton(
+                                    MiuixButton(
                                         onClick = {
                                             viewModel.onSyncError("Permissions still needed")
                                             HealthConnectManager(context).openHealthConnectSettings(context)
                                         },
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Text("Open Health Connect app")
+                                        MiuixText("Open Health Connect app")
                                     }
-                                    OutlinedButton(
+                                    MiuixButton(
                                         onClick = {
                                             val intent = android.content.Intent(
                                                 android.content.Intent.ACTION_VIEW,
@@ -440,7 +463,7 @@ internal fun SettingsScreen(
                                         },
                                         modifier = Modifier.fillMaxWidth(),
                                     ) {
-                                        Text("Get Health Connect (Play Store)")
+                                        MiuixText("Get Health Connect (Play Store)")
                                     }
                                     if (state.healthPackageInfo.isNotEmpty()) {
                                         HintLine("Health Connect: ${state.healthPackageInfo}")
@@ -452,12 +475,13 @@ internal fun SettingsScreen(
                                     title = "Sync",
                                     subtitle = "Push the latest health data to your server now.",
                                 ) {
-                                    Button(
+                                    MiuixButton(
                                         onClick = { viewModel.syncNow() },
                                         enabled = !state.syncing,
                                         modifier = Modifier.fillMaxWidth(),
+                                        colors = MiuixButtonDefaults.buttonColorsPrimary(),
                                     ) {
-                                        Text(if (state.syncing) "Syncing…" else "Sync now")
+                                        MiuixText(if (state.syncing) "Syncing…" else "Sync now")
                                     }
                                     if (state.syncing) {
                                         LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -475,11 +499,14 @@ internal fun SettingsScreen(
                             title = "Health sync cadence",
                             subtitle = "How often health data pushes while the app is idle. Changes apply from the next scheduled run.",
                         ) {
-                            OptionMenu(
-                                label = "Sync every",
-                                shown = BehaviourSettings.intervalChoiceLabel(syncHours),
+                            PrefsSpinner(
+                                title = "Sync every",
+                                value = syncHours.toString(),
                                 options = BehaviourSettings.SYNC_INTERVAL_OPTIONS_HOURS.map {
                                     it.toString() to BehaviourSettings.intervalChoiceLabel(it)
+                                },
+                                unknownLabel = {
+                                    it.toLongOrNull()?.let(BehaviourSettings::intervalChoiceLabel) ?: it
                                 },
                                 onPick = {
                                     it.toLongOrNull()?.let { h ->
@@ -578,38 +605,26 @@ internal fun SettingsHub(
             HubRow(SettingSection.About, appVersion),
         )
     }
-    Card(modifier = Modifier.fillMaxWidth()) {
+    // One preference row per subsection (#589): the whole row is the tap
+    // target, same as before — the Miuix row owns its own padding, so the
+    // custom Row + onClickLabel ("Open <section>") goes away with it.
+    MiuixCard(modifier = Modifier.fillMaxWidth()) {
         Column {
             rows.forEachIndexed { i, row ->
                 if (i > 0) HorizontalDivider()
-                Row(
-                    modifier = Modifier.fillMaxWidth()
-                        .clickable(
-                            role = Role.Button,
-                            onClickLabel = "Open ${row.section.title}",
-                            onClick = { onPick(row.section) },
+                ArrowPreference(
+                    title = row.section.title,
+                    summary = row.status,
+                    onClick = { onPick(row.section) },
+                    startAction = {
+                        MiuixIcon(
+                            row.section.hubIcon(),
+                            contentDescription = null,
+                            tint = MiuixTheme.colorScheme.primary,
+                            modifier = Modifier.padding(end = 12.dp),
                         )
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(
-                        row.section.hubIcon(),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
-                    Spacer(modifier = Modifier.width(16.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(row.section.title, style = MaterialTheme.typography.bodyLarge)
-                        Text(
-                            row.status,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                        )
-                    }
-                    // No trailing Open button (#589): the whole row is the
-                    // tap target (role = Button, "Open <section>" label).
-                }
+                    },
+                )
             }
         }
     }
@@ -715,12 +730,15 @@ internal fun NotificationsSection(refreshTick: Int = 0) {
     ) {
         if (!canPost) {
             ErrorCard(raw = "Notifications are blocked at the system level.")
-            OutlinedButton(onClick = {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                }
-            }, modifier = Modifier.fillMaxWidth()) {
-                Text("Allow notifications")
+            MiuixButton(
+                onClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        permLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                MiuixText("Allow notifications")
             }
         } else {
             HintLine("Notifications are allowed at the system level.")
@@ -734,17 +752,19 @@ internal fun NotificationsSection(refreshTick: Int = 0) {
         title = "Speech",
         subtitle = "Voice and delivery for reminder speech.",
     ) {
-        OptionMenu(
-            label = "Voice",
-            shown = voiceShown(ttsVoice, voices.orEmpty()),
+        PrefsSpinner(
+            title = "Voice",
+            value = ttsVoice,
             options = listOf("" to "Engine default") + voices.orEmpty(),
+            unknownLabel = { saved -> voiceShown(saved, voices.orEmpty()) },
             onPick = {
                 BehaviourSettings.setTtsVoice(context, it)
                 ttsVoice = BehaviourSettings.ttsVoice(context)
             },
         )
         voiceListHint(listingVoices, voices, ttsVoice)?.let { HintLine(it) }
-        TextButton(
+        MiuixTextButton(
+            text = if (listingVoices) "Loading…" else "Reload voices",
             onClick = {
                 // Eager: two rapid taps must not spin two engines before
                 // the effect flips the flag itself.
@@ -752,14 +772,18 @@ internal fun NotificationsSection(refreshTick: Int = 0) {
                 voiceGen++
             },
             enabled = !listingVoices,
-        ) {
-            Text(if (listingVoices) "Loading…" else "Reload voices")
-        }
-        OptionMenu(
-            label = "Rate",
-            shown = BehaviourSettings.ttsPctLabelFor(BehaviourSettings.KEY_TTS_RATE_PCT, ttsRate),
+        )
+        PrefsSpinner(
+            title = "Rate",
+            value = ttsRate.toString(),
             options = BehaviourSettings.TTS_PCT_OPTIONS.map {
                 it.toString() to BehaviourSettings.ttsPctLabelFor(BehaviourSettings.KEY_TTS_RATE_PCT, it)
+            },
+            unknownLabel = {
+                BehaviourSettings.ttsPctLabelFor(
+                    BehaviourSettings.KEY_TTS_RATE_PCT,
+                    it.toLongOrNull() ?: 0L,
+                )
             },
             onPick = {
                 it.toLongOrNull()?.let { p ->
@@ -768,11 +792,17 @@ internal fun NotificationsSection(refreshTick: Int = 0) {
                 }
             },
         )
-        OptionMenu(
-            label = "Pitch",
-            shown = BehaviourSettings.ttsPctLabelFor(BehaviourSettings.KEY_TTS_PITCH_PCT, ttsPitch),
+        PrefsSpinner(
+            title = "Pitch",
+            value = ttsPitch.toString(),
             options = BehaviourSettings.TTS_PCT_OPTIONS.map {
                 it.toString() to BehaviourSettings.ttsPctLabelFor(BehaviourSettings.KEY_TTS_PITCH_PCT, it)
+            },
+            unknownLabel = {
+                BehaviourSettings.ttsPctLabelFor(
+                    BehaviourSettings.KEY_TTS_PITCH_PCT,
+                    it.toLongOrNull() ?: 0L,
+                )
             },
             onPick = {
                 it.toLongOrNull()?.let { p ->
@@ -1184,14 +1214,14 @@ internal fun SettingsBackupSection(
         subtitle = "Keep a copy of your settings somewhere safe. Restoring brings them back after a reinstall.",
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
+            MiuixButton(
                 onClick = { exportPicker.launch("agento-settings.json") },
                 enabled = !busy,
                 modifier = Modifier.weight(1f),
             ) {
-                Text("Export settings")
+                MiuixText("Export settings")
             }
-            OutlinedButton(
+            MiuixButton(
                 onClick = {
                     // Wide mime list (#339): many file managers report a
                     // .json backup as text/plain, and a filtered picker
@@ -1201,14 +1231,14 @@ internal fun SettingsBackupSection(
                 enabled = !busy,
                 modifier = Modifier.weight(1f),
             ) {
-                Text("Import settings")
+                MiuixText("Import settings")
             }
         }
         if (busy) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Working…", style = MaterialTheme.typography.bodySmall)
+                MiuixText("Working…", style = MiuixTheme.textStyles.footnote1)
             }
         }
         if (status.isNotEmpty()) {
@@ -1289,7 +1319,7 @@ internal fun AppUpdateSection(toasts: ToastCenter) {
     ) {
         /** Checks /releases/latest and diffs the tag against the installed build. */
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
+            MiuixButton(
                 onClick = {
                     busy = true
                     progress = -1f
@@ -1317,17 +1347,18 @@ internal fun AppUpdateSection(toasts: ToastCenter) {
                 },
                 enabled = !busy,
                 modifier = Modifier.weight(1f),
+                colors = MiuixButtonDefaults.buttonColorsPrimary(),
             ) {
-                Text("Check for updates")
+                MiuixText("Check for updates")
             }
-            Button(
+            MiuixButton(
                 onClick = {
-                    val rel = pending ?: return@Button
+                    val rel = pending ?: return@MiuixButton
                     if (!UpdateManager.canInstallUnknownApps(context)) {
                         runCatching { unknownSourcesReturn.launch(UpdateManager.unknownSourcesIntent(context)) }
                         failed = true
                         status = "Allow “install unknown apps” for Agento, then tap again."
-                        return@Button
+                        return@MiuixButton
                     }
                     busy = true
                     progress = 0f
@@ -1357,8 +1388,9 @@ internal fun AppUpdateSection(toasts: ToastCenter) {
                 },
                 enabled = !busy && pending != null,
                 modifier = Modifier.weight(1f),
+                colors = MiuixButtonDefaults.buttonColorsPrimary(),
             ) {
-                Text("Download & install")
+                MiuixText("Download & install")
             }
         }
         if (busy && progress >= 0f) {
@@ -1430,27 +1462,27 @@ internal fun WidgetSettingsSection(refreshTick: Int = 0) {
         title = "Widget",
     ) {
         if (widgetIds.isEmpty()) {
-            Text(
+            MiuixText(
                 "No task widget on your home screen yet.",
-                style = MaterialTheme.typography.bodyLarge,
+                style = MiuixTheme.textStyles.body1,
             )
-            Text(
+            MiuixText(
                 "Long-press an empty spot on the home screen, then Widgets → Agento — or use the button below.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
             // Only where the launcher supports pinning: on the ones that
             // don't, requestPinAppWidget is a silent no-op, so a button
             // that does nothing would be worse than no button. The
             // instructions above still apply there.
             if (canPin) {
-                OutlinedButton(
+                MiuixButton(
                     onClick = {
                         AppWidgetManager.getInstance(context)
                             .requestPinAppWidget(
                                 ComponentName(context, TaskWidget::class.java), null, null)
                     },
-                ) { Text("Add the widget") }
+                ) { MiuixText("Add the widget") }
             }
         } else {
             // One static entry bound to the lowest placement id (#592):
@@ -1470,26 +1502,26 @@ internal fun WidgetSettingsSection(refreshTick: Int = 0) {
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text(
+                    MiuixText(
                         entryLabel,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MiuixTheme.textStyles.body1,
                     )
                 }
                 Spacer(modifier = Modifier.width(12.dp))
-                OutlinedButton(
+                MiuixButton(
                     onClick = {
                         config.launch(
                             Intent(context, TaskWidgetConfigActivity::class.java)
                                 .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, first)
                         )
                     },
-                ) { Text("Configure") }
+                ) { MiuixText("Configure") }
             }
             if (widgetIds.size > 1) {
-                Text(
+                MiuixText(
                     "Settings configures the lowest-numbered placement; others keep their saved settings.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
             }
         }
@@ -1499,13 +1531,18 @@ internal fun WidgetSettingsSection(refreshTick: Int = 0) {
         title = "Widget refresh",
         subtitle = "How often the home-screen widget re-renders.",
     ) {
-        OptionMenu(
-            label = "Refresh every",
-            shown = BehaviourSettings.minutesChoiceLabelFor(
-                BehaviourSettings.KEY_WIDGET_SYNC_INTERVAL_MINUTES, widgetMinutes),
+        PrefsSpinner(
+            title = "Refresh every",
+            value = widgetMinutes.toString(),
             options = BehaviourSettings.WIDGET_SYNC_INTERVAL_OPTIONS_MINUTES.map {
                 it.toString() to BehaviourSettings.minutesChoiceLabelFor(
                     BehaviourSettings.KEY_WIDGET_SYNC_INTERVAL_MINUTES, it)
+            },
+            unknownLabel = {
+                BehaviourSettings.minutesChoiceLabelFor(
+                    BehaviourSettings.KEY_WIDGET_SYNC_INTERVAL_MINUTES,
+                    it.toLongOrNull() ?: 0L,
+                )
             },
             onPick = {
                 it.toLongOrNull()?.let { m ->
@@ -1514,6 +1551,9 @@ internal fun WidgetSettingsSection(refreshTick: Int = 0) {
                 }
             },
         )
+        if (widgetMinutes !in BehaviourSettings.WIDGET_SYNC_INTERVAL_OPTIONS_MINUTES) {
+            HintLine("Kept from an import: this interval isn't offered above, but it still applies.")
+        }
     }
 }
 
@@ -1574,7 +1614,7 @@ internal fun healthPermLine(permissionsGranted: Boolean, healthTransient: Boolea
 /** Summarizes Health Connect install vs. permission state for Settings. */
 @Composable
 internal fun HealthStatusCard(state: UiState) {
-    Card(modifier = Modifier.fillMaxWidth()) {
+    MiuixCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1587,11 +1627,11 @@ internal fun HealthStatusCard(state: UiState) {
                 state.healthTransient,
             )
             val permText = healthPermLine(state.permissionsGranted, state.healthTransient)
-            Text(healthText, style = MaterialTheme.typography.titleSmall)
-            Text(
+            MiuixText(healthText, style = MiuixTheme.textStyles.subtitle)
+            MiuixText(
                 permText,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             )
         }
     }
