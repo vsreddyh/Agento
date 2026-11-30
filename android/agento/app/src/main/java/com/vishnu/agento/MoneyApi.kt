@@ -139,6 +139,26 @@ internal fun parseMoneyCategories(body: String): List<String> {
     }
 }
 
+/** Parses a category delete dry-run envelope (`{"ok":true,"category":…,
+ * "transactions":N,"budgets":M}`). Fails closed: a response missing the
+ * counts (e.g. the list shape) throws instead of reading as "unused". */
+internal fun parseMoneyCategoryRefs(body: String): MoneyApi.CategoryRefs {
+    val root = runCatching { JSONObject(body) }.getOrNull()
+        ?: throw RuntimeException(MONEY_SHAPE_ERROR)
+    // Wrong-typed counts (string/null) must throw like a missing envelope,
+    // never parse as 0/0 "unused".
+    val txRaw = root.opt("transactions")
+    val budRaw = root.opt("budgets")
+    if (txRaw !is Number || budRaw !is Number) {
+        throw RuntimeException(MONEY_SHAPE_ERROR)
+    }
+    return MoneyApi.CategoryRefs(
+        optJsonStr(root, "category").ifEmpty { throw RuntimeException(MONEY_SHAPE_ERROR) },
+        txRaw.toLong(),
+        budRaw.toLong(),
+    )
+}
+
 /** Formats int64 paise as Indian rupees for display only (₹1,234.56).
  * Ledger math stays in paise everywhere else. */
 internal fun formatPaise(paise: Long): String =
@@ -424,4 +444,50 @@ class MoneyApi(context: Context) {
     suspend fun unarchiveAccount(id: String): Result<Unit> = withContext(Dispatchers.IO) {
         callJson("POST", "/api/money/accounts/${encode(id)}/unarchive", null).map { }
     }
+
+    /** Creates one category (trimmed, lowercased server-side). Returns it. */
+    suspend fun createCategory(name: String): Result<String> = withContext(Dispatchers.IO) {
+        callJson("POST", "/api/money/categories", JSONObject().put("name", name))
+            .mapCatching { text ->
+                val root = runCatching { JSONObject(text) }.getOrNull()
+                    ?: throw RuntimeException(MONEY_SHAPE_ERROR)
+                optJsonStr(root, "category").ifEmpty { throw RuntimeException(MONEY_SHAPE_ERROR) }
+            }
+    }
+
+    /** Renames a category everywhere (transactions + budgets). */
+    suspend fun renameCategory(name: String, newName: String): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            callJson(
+                "PATCH", "/api/money/categories",
+                JSONObject().put("name", name).put("new_name", newName),
+            ).map { }
+        }
+
+    /** Dry-run delete preview: reference counts, deletes nothing. DELETE
+     * with `dry_run` defaulting to true (omitted) — a GET on this path
+     * would hit the list endpoint and parse as zero references. Fails
+     * closed: a response missing the counts throws instead of reading as
+     * "unused". */
+    data class CategoryRefs(val category: String, val transactions: Long, val budgets: Long)
+
+    suspend fun deleteCategoryPreview(name: String, reassignTo: String? = null): Result<CategoryRefs> =
+        withContext(Dispatchers.IO) {
+            val url = buildString {
+                append("/api/money/categories?name=${encode(name)}")
+                if (!reassignTo.isNullOrBlank()) append("&reassign_to=${encode(reassignTo)}")
+            }
+            callJson("DELETE", url, null).mapCatching { parseMoneyCategoryRefs(it) }
+        }
+
+    /** Live-deletes a category. With references present, `reassignTo` must
+     * name another existing category; `other` cannot be deleted. */
+    suspend fun deleteCategory(name: String, reassignTo: String? = null): Result<Unit> =
+        withContext(Dispatchers.IO) {
+            val url = buildString {
+                append("/api/money/categories?name=${encode(name)}&dry_run=false")
+                if (!reassignTo.isNullOrBlank()) append("&reassign_to=${encode(reassignTo)}")
+            }
+            callJson("DELETE", url, null).map { }
+        }
 }

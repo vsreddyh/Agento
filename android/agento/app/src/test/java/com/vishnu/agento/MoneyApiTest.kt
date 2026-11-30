@@ -4,6 +4,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 
 /**
@@ -223,5 +224,63 @@ class ParseOpeningTest {
     fun `invalid shapes return null`() {
         assertNull(parseOpeningToPaise("abc"))
         assertNull(parseOpeningToPaise("10.555"))
+    }
+}
+
+/** Category envelope parsing for the manage-categories sheet. */
+class ParseMoneyCategoriesTest {
+
+    @Test
+    fun `parses list, skips blanks`() {
+        val out = parseMoneyCategories("""{"ok":true,"categories":["groceries","","food"]}""")
+        assertEquals(listOf("groceries", "food"), out)
+    }
+
+    @Test
+    fun `missing envelope throws`() {
+        try {
+            parseMoneyCategories("""{"ok":true}""")
+            fail("expected throw")
+        } catch (_: RuntimeException) {
+        }
+    }
+}
+
+/** Delete-preview envelope parsing: fails closed, never reads as unused. */
+class ParseMoneyCategoryRefsTest {
+
+    @Test
+    fun `parses counts`() {
+        val r = parseMoneyCategoryRefs("""{"ok":true,"category":"groceries","transactions":3,"budgets":1}""")
+        assertEquals("groceries", r.category)
+        assertEquals(3L, r.transactions)
+        assertEquals(1L, r.budgets)
+    }
+
+    @Test
+    fun `list shape throws instead of reading as unused`() {
+        try {
+            parseMoneyCategoryRefs("""{"ok":true,"categories":["groceries"]}""")
+            fail("expected throw")
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    @Test
+    fun `missing counts throw`() {
+        try {
+            parseMoneyCategoryRefs("""{"ok":true,"category":"groceries"}""")
+            fail("expected throw")
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    @Test
+    fun `wrong-typed counts throw instead of reading as unused`() {
+        try {
+            parseMoneyCategoryRefs("""{"ok":true,"category":"groceries","transactions":"3","budgets":null}""")
+            fail("expected throw")
+        } catch (_: RuntimeException) {
+        }
     }
 }

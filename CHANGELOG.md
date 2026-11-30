@@ -8,6 +8,12 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.18.0]
+- **Money categories go full client (#632).** Manage categories from the
+  Money screen: create, rename everywhere, delete with a dry-run usage
+  preview — the live delete moves referenced rows to a chosen target.
+  `other` stays put as the blank fallback. Budgets arrive next.
+
 ## [9.17.0]
 - **Money accounts go full client (#632).** Manage accounts from the Money
   screen: create with type and optional opening balance, rename/retype/
