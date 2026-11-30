@@ -143,3 +143,62 @@ class MoneyApiTest {
         }
     }
 }
+
+/** Rupees input parsing for the log/edit form (#632 B1). */
+class MoneyRupeesTest {
+
+    @Test
+    fun `parses plain and decimal rupees to paise`() {
+        assertEquals(10000L, parseRupeesToPaise("100"))
+        assertEquals(1050L, parseRupeesToPaise("10.50"))
+        assertEquals(1L, parseRupeesToPaise("0.01"))
+    }
+
+    @Test
+    fun `rejects blanks, non-numbers, fractional paise and non-positive`() {
+        assertNull(parseRupeesToPaise(""))
+        assertNull(parseRupeesToPaise("  "))
+        assertNull(parseRupeesToPaise("abc"))
+        assertNull(parseRupeesToPaise("10.555"))
+        assertNull(parseRupeesToPaise("0"))
+        assertNull(parseRupeesToPaise("-5"))
+    }
+
+    @Test
+    fun `round-trips paise through the input format`() {
+        assertEquals("100", paiseToRupeesInput(10000L))
+        assertEquals("10.5", paiseToRupeesInput(1050L))
+    }
+}
+
+/** Per-shape amount hints for the log/edit form (#634 review). */
+class RupeesProblemTest {
+
+    @Test
+    fun `blank asks for an amount`() {
+        assertEquals("Enter an amount.", rupeesProblem(""))
+        assertEquals("Enter an amount.", rupeesProblem("   "))
+    }
+
+    @Test
+    fun `non-numbers name the format`() {
+        assertEquals("Enter a number like 250.00.", rupeesProblem("abc"))
+    }
+
+    @Test
+    fun `fractional paise names precision, not positivity`() {
+        assertEquals("At most 2 decimals — paise don't split.", rupeesProblem("10.555"))
+    }
+
+    @Test
+    fun `zero and negatives name positivity`() {
+        assertEquals("Enter an amount above ₹0.", rupeesProblem("0"))
+        assertEquals("Enter an amount above ₹0.", rupeesProblem("-5"))
+    }
+
+    @Test
+    fun `valid amounts report nothing`() {
+        assertNull(rupeesProblem("100"))
+        assertNull(rupeesProblem("10.50"))
+    }
+}
