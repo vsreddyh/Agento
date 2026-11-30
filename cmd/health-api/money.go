@@ -1,9 +1,14 @@
 package main
 
-// Money routes: the app-facing read surface over the money ledger (#571).
-// The agent writes through the miser-money MCP server; the app reads here.
-// Read-only in v1: no log/edit/delete/budget writes — those ride the MCP
-// contract (and the audit story) and are out of scope.
+// Money routes: the app-facing surface over the money ledger (#571, #632).
+// The agent writes through the miser-money MCP server; the app writes here.
+// Error text on the write routes matches the MCP verbs verbatim (shape
+// checks, then MCP-order semantics, then the store): the same input fails
+// at the same check with the same text. The read routes below are
+// HTTP-specific by design (unversioned params fail open or 404/422 in
+// place, `limit` handling differs — see documentation.md); their messages
+// are the app's own. Response shapes mirror the MCP verbs modulo the
+// canonical `id` (never `_id`, like every other HTTP surface, #433).
 
 import (
 	"agento/internal/money"
@@ -20,9 +25,11 @@ import (
 
 // registerMoney wires this domain's routes. One function per file so main
 // stays a list of domains, not a list of paths (like registerHealth).
+// Reads live in money.go; the mutations below live in money_write.go.
 func registerMoney(mux *http.ServeMux) {
 	mux.HandleFunc("/api/money/balances", moneyBalances)
 	mux.HandleFunc("/api/money/transactions", moneyTransactions)
+	registerMoneyWrites(mux)
 }
 
 // moneyStore opens the shared money collections (the same rows the agent
