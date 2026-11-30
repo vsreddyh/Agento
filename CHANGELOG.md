@@ -8,6 +8,15 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.15.0]
+- **HyperOS look: Miuix design system lands (#623).** The app theme is now
+  Miuix, tracking the same color source as before (wallpaper dynamic color
+  on Android 12+, brand green below), and the shared components — empty
+  states, settings cards, error cards, hint lines — are rebuilt on it.
+  Settings rows, dialogs, top bars and the remaining screens migrate screen
+  by screen next; the old Material widgets keep their exact colors
+  underneath until then. Verify on device: same content, new styling.
+
 ## [9.14.1]
 - **Modern Compose toolchain, no intentional UI change.** Kotlin 2.4.21,
   AGP 9.5.3, Gradle 9.6.0, compileSdk 37 and Compose 1.12.1 (markdown renderer
