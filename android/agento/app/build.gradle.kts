@@ -135,6 +135,12 @@ dependencies {
     implementation("com.mikepenz:multiplatform-markdown-renderer-android:0.46.0")
     implementation("com.mikepenz:multiplatform-markdown-renderer-m3-android:0.46.0")
 
+    // Miuix (HyperOS) design system (#623): core components. 0.9.4 pairs
+    // with this BOM's Compose 1.12 / Kotlin 2.4.21 — bump together with
+    // the BOM. miuix-preference joins when the first screen migrates its
+    // settings rows to preference components (nothing imports it yet).
+    implementation("top.yukonga.miuix.kmp:miuix-ui-android:0.9.4")
+
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.work:work-runtime-ktx:2.10.0")
 

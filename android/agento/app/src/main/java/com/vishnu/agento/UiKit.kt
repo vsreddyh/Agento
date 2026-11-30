@@ -71,18 +71,35 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+// Miuix (HyperOS) design system (#623): aliased so the still-Material3
+// widgets in this file (ToastHost, StatusChip, OptionMenu) keep resolving
+// to androidx without ambiguity.
+import top.yukonga.miuix.kmp.basic.Card as MiuixCard
+import top.yukonga.miuix.kmp.basic.CardDefaults as MiuixCardDefaults
+import top.yukonga.miuix.kmp.basic.Icon as MiuixIcon
+import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
+import top.yukonga.miuix.kmp.basic.Text as MiuixText
+import top.yukonga.miuix.kmp.basic.TextButton as MiuixTextButton
+import top.yukonga.miuix.kmp.theme.ColorSchemeMode
+import top.yukonga.miuix.kmp.theme.MiuixTheme
+import top.yukonga.miuix.kmp.theme.ThemeController
 
 /**
- * Shared design system for the Agento UI overhaul (#64).
+ * Shared design system for the Agento UI overhaul (#64), now on Miuix (#623).
  *
- * - [AgentoTheme]: branded Material3 theme (seeded green, dynamic color on
- *   Android 12+). Every screen renders inside it — no bare
+ * - [AgentoTheme]: Miuix outer theme with the seeded green Material3
+ *   scheme nested inside. Both layers track the same color source the old
+ *   M3-only theme used — wallpaper dynamic color on Android 12+, brand
+ *   green seed below — so unmigrated M3 widgets keep their exact colors on
+ *   every API level. Every screen renders inside it — no bare
  *   `lightColorScheme()` / `darkColorScheme()` calls elsewhere.
  * - [friendlyError]: maps raw technical failures (HTTP codes, IOExceptions,
  *   gateway messages) to a human title + next step. The raw text is never
  *   shown as the headline; [ErrorCard] tucks it behind Details.
- * - [EmptyState], [SectionCard], [StatusChip], [ErrorCard]: the component
- *   set every screen is built from, so spacing/typography stay consistent.
+ * - [EmptyState], [SectionCard], [ErrorCard], [HintLine]: Miuix components.
+ *   [ToastHost] (custom overlay), [StatusChip] (no Miuix chip exists) and
+ *   [OptionMenu] (becomes OverlaySpinnerPreference per screen) stay
+ *   Material3 until their screen migrates.
  */
 
 // ---------------------------------------------------------------------------
@@ -115,18 +132,43 @@ private val DarkSeedScheme = darkColorScheme(
     surfaceVariant = Color(0xFF1E2B1F),
 )
 
-/** Branded app theme: dynamic color on Android 12+, seeded green otherwise. */
+/**
+ * Branded app theme: Miuix Monet light/dark following the caller's [dark]
+ * resolution (ThemeStore → system), with the Material3 scheme nested inside
+ * for unmigrated widgets. Both layers track the same source the old theme
+ * used: wallpaper dynamic color on Android 12+ (Miuix `Monet` without a
+ * seed, M3 `dynamicDark/LightColorScheme`), brand-green seed below that —
+ * so nothing changes color on any API level until its screen migrates.
+ */
 @Composable
 fun AgentoTheme(dark: Boolean, content: @Composable () -> Unit) {
     val context = LocalContext.current
-    val scheme = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    // Wallpaper dynamic color exists only on Android 12+; below that both
+    // layers fall back to the brand-green seed, exactly as the old theme did.
+    val dynamic = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+    val controller = remember(dark, dynamic) {
+        if (dynamic) {
+            // No keyColor: Monet derives from the system wallpaper, matching
+            // the nested M3 dynamic scheme next to it.
+            ThemeController(if (dark) ColorSchemeMode.MonetDark else ColorSchemeMode.MonetLight)
+        } else {
+            ThemeController(
+                if (dark) ColorSchemeMode.MonetDark else ColorSchemeMode.MonetLight,
+                keyColor = Seed,
+            )
         }
-        dark -> DarkSeedScheme
-        else -> LightSeedScheme
     }
-    MaterialTheme(colorScheme = scheme, content = content)
+    MiuixTheme(controller = controller) {
+        MaterialTheme(
+            colorScheme = when {
+                dynamic && dark -> dynamicDarkColorScheme(context)
+                dynamic -> dynamicLightColorScheme(context)
+                dark -> DarkSeedScheme
+                else -> LightSeedScheme
+            },
+            content = content,
+        )
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -421,26 +463,27 @@ fun EmptyState(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Card(
-            shape = RoundedCornerShape(20.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer),
+        MiuixCard(
+            colors = MiuixCardDefaults.defaultColors(
+                color = MiuixTheme.colorScheme.secondaryContainer,
+            ),
         ) {
-            Icon(
+            MiuixIcon(
                 icon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                tint = MiuixTheme.colorScheme.onSecondaryContainer,
                 modifier = Modifier.padding(16.dp).size(32.dp),
             )
         }
-        Text(title, style = MaterialTheme.typography.titleMedium)
-        Text(
+        MiuixText(title, style = MiuixTheme.textStyles.title3)
+        MiuixText(
             subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MiuixTheme.textStyles.body2,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
         if (actionLabel != null && onAction != null) {
             Spacer(modifier = Modifier.height(4.dp))
-            TextButton(onClick = onAction) { Text(actionLabel) }
+            MiuixTextButton(text = actionLabel, onClick = onAction)
         }
     }
 }
@@ -453,17 +496,17 @@ fun SectionCard(
     subtitle: String = "",
     content: @Composable () -> Unit,
 ) {
-    Card(modifier = modifier.fillMaxWidth()) {
+    MiuixCard(modifier = modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
+            MiuixText(title, style = MiuixTheme.textStyles.subtitle)
             if (subtitle.isNotEmpty()) {
-                Text(
+                MiuixText(
                     subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                 )
             }
             content()
@@ -509,51 +552,54 @@ fun ErrorCard(
     val friendly = remember(raw) { friendlyError(raw) }
     var expanded by remember(raw) { mutableStateOf(false) }
     val clipboard = LocalClipboardManager.current
-    Card(
+    MiuixCard(
         modifier = modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+        colors = MiuixCardDefaults.defaultColors(
+            color = MiuixTheme.colorScheme.errorContainer,
+        ),
     ) {
         Column(modifier = Modifier.fillMaxWidth().padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
+                MiuixIcon(
                     Icons.Filled.Warning,
                     contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                    tint = MiuixTheme.colorScheme.onErrorContainer,
                 )
                 Spacer(modifier = Modifier.width(8.dp))
-                Text(
+                MiuixText(
                     friendly.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MiuixTheme.textStyles.subtitle,
+                    color = MiuixTheme.colorScheme.onErrorContainer,
                     modifier = Modifier.weight(1f),
                 )
                 if (onRetry != null) {
-                    TextButton(onClick = onRetry) { Text("Retry") }
+                    MiuixTextButton(text = "Retry", onClick = onRetry)
                 }
             }
-            Text(
+            MiuixText(
                 friendly.nextStep,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onErrorContainer,
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onErrorContainer,
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TextButton(onClick = { expanded = !expanded }) {
-                    Text(if (expanded) "Hide details" else "Details")
-                }
+                MiuixTextButton(
+                    text = if (expanded) "Hide details" else "Details",
+                    onClick = { expanded = !expanded },
+                )
                 Spacer(modifier = Modifier.weight(1f))
-                IconButton(onClick = { clipboard.setText(AnnotatedString(raw)) }) {
-                    Icon(
+                MiuixIconButton(onClick = { clipboard.setText(AnnotatedString(raw)) }) {
+                    MiuixIcon(
                         Icons.Filled.ContentCopy,
                         contentDescription = "Copy error details",
-                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        tint = MiuixTheme.colorScheme.onErrorContainer,
                     )
                 }
             }
             if (expanded) {
-                Text(
+                MiuixText(
                     raw.take(600),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.onErrorContainer,
                 )
             }
         }
@@ -564,17 +610,17 @@ fun ErrorCard(
 @Composable
 fun HintLine(text: String, modifier: Modifier = Modifier) {
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
-        Icon(
+        MiuixIcon(
             Icons.Filled.Info,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = MiuixTheme.colorScheme.onSurfaceVariantSummary,
             modifier = Modifier.size(16.dp),
         )
         Spacer(modifier = Modifier.width(6.dp))
-        Text(
+        MiuixText(
             text,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MiuixTheme.textStyles.footnote1,
+            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
     }
 }
