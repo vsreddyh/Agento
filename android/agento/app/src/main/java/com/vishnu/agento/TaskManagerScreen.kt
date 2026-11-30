@@ -75,6 +75,18 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import java.util.Locale
 import kotlinx.coroutines.delay
 import org.json.JSONObject
+// Miuix (HyperOS) design system (#623): aliased where the names collide
+// with the material3 wildcard above.
+import top.yukonga.miuix.kmp.basic.Button as MiuixButton
+import top.yukonga.miuix.kmp.basic.ButtonDefaults as MiuixButtonDefaults
+import top.yukonga.miuix.kmp.basic.Icon as MiuixIcon
+import top.yukonga.miuix.kmp.basic.IconButton as MiuixIconButton
+import top.yukonga.miuix.kmp.basic.Scaffold as MiuixScaffold
+import top.yukonga.miuix.kmp.basic.SmallTopAppBar
+import top.yukonga.miuix.kmp.basic.Text as MiuixText
+import top.yukonga.miuix.kmp.basic.TextButton as MiuixTextButton
+import top.yukonga.miuix.kmp.overlay.OverlayDialog
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 // REQUIRED, do not remove as an unused import: `collect { }` on a Flow with a lambda is
 // the kotlinx.coroutines.flow EXTENSION, not the FlowCollector member. Removing it fails to
 // compile. Flagged as redundant in review twice; it is load-bearing.
@@ -1037,18 +1049,20 @@ internal fun TaskManagerScreen(
     // button (#578): one affordance for every run, silent or not.
     val syncActive = syncing || busyIds.isNotEmpty()
     Box(modifier = Modifier.fillMaxSize()) {
-        Scaffold(
+        // Overlay dialogs (delete confirm, task editor) render through
+        // this scaffold's popup host, so they compose inside its content.
+        MiuixScaffold(
             topBar = {
                 if (bulkMode) {
                     // Bulk mode (#345): the bar counts the selection and
                     // finishes it — Skip and Complete need at least one row.
-                    TopAppBar(
+                    SmallTopAppBar(
+                        title = "${bulkSelected.size}/$MAX_BULK_SELECT selected",
                         navigationIcon = {
-                            IconButton(onClick = ::exitBulk) {
-                                Icon(Icons.Filled.Close, contentDescription = "Exit selection")
+                            MiuixIconButton(onClick = ::exitBulk) {
+                                MiuixIcon(Icons.Filled.Close, contentDescription = "Exit selection")
                             }
                         },
-                        title = { Text("${bulkSelected.size}/$MAX_BULK_SELECT selected") },
                         actions = {
                             // Disabled while any selected row is in flight:
                             // a second tap would send a second batch, and a
@@ -1063,38 +1077,38 @@ internal fun TaskManagerScreen(
                                     tasks.any { it.id == id && it.isOpen() }
                                 }
                             }
-                            IconButton(
+                            MiuixIconButton(
                                 onClick = { doBulkResolve("skip") },
                                 enabled = bulkLive && bulkResolvable,
                             ) {
-                                Icon(
+                                MiuixIcon(
                                     Icons.Filled.SkipNext,
                                     contentDescription = "Skip selected",
                                 )
                             }
-                            IconButton(
+                            MiuixIconButton(
                                 onClick = { bulkMoveOpen = true },
                                 enabled = bulkLive,
                             ) {
-                                Icon(
+                                MiuixIcon(
                                     Icons.Filled.DateRange,
                                     contentDescription = "Move selected to a date",
                                 )
                             }
-                            IconButton(
+                            MiuixIconButton(
                                 onClick = { doBulkDuplicate() },
                                 enabled = bulkLive,
                             ) {
-                                Icon(
+                                MiuixIcon(
                                     Icons.Filled.ContentCopy,
                                     contentDescription = "Duplicate selected",
                                 )
                             }
-                            IconButton(
+                            MiuixIconButton(
                                 onClick = { doBulkResolve("complete") },
                                 enabled = bulkLive && bulkResolvable,
                             ) {
-                                Icon(
+                                MiuixIcon(
                                     Icons.Filled.Check,
                                     contentDescription = "Complete selected",
                                 )
@@ -1103,7 +1117,7 @@ internal fun TaskManagerScreen(
                             // (#578): a bulk batch is the longest run on
                             // this screen, so the spin must live here too.
                             // Never gated, like its twin below.
-                            IconButton(onClick = {
+                            MiuixIconButton(onClick = {
                                 silentRefresh = true
                                 refreshTick++
                             }) {
@@ -1112,20 +1126,20 @@ internal fun TaskManagerScreen(
                         },
                     )
                 } else {
-                    TopAppBar(
+                    SmallTopAppBar(
+                    title = "Task Manager",
                     navigationIcon = {
-                        IconButton(onClick = onMenu) {
-                            Icon(Icons.Filled.Menu, contentDescription = "Menu")
+                        MiuixIconButton(onClick = onMenu) {
+                            MiuixIcon(Icons.Filled.Menu, contentDescription = "Menu")
                         }
                     },
-                    title = { Text("Task Manager") },
                     // Never gated: mutations are per-row now, so New and Sync
                     // stay live while a request runs.
                     actions = {
-                        IconButton(onClick = { editing = ServerTaskDraft() }) {
-                            Icon(Icons.Filled.Add, contentDescription = "New task")
+                        MiuixIconButton(onClick = { editing = ServerTaskDraft() }) {
+                            MiuixIcon(Icons.Filled.Add, contentDescription = "New task")
                         }
-                        IconButton(onClick = {
+                        MiuixIconButton(onClick = {
                             // Backgrounded (#308): an explicit sync should
                             // not blank the list either — the button itself
                             // spins until the fresh rows land (#578).
@@ -1191,10 +1205,12 @@ internal fun TaskManagerScreen(
                         )
                     }
                     Box {
-                        OutlinedButton(onClick = { sortMenu = true }) {
-                            Icon(Icons.Filled.Sort, contentDescription = null)
+                        // The menu itself stays M3 (no verified Miuix menu);
+                        // only its anchor rides the new theme.
+                        MiuixButton(onClick = { sortMenu = true }) {
+                            MiuixIcon(Icons.Filled.Sort, contentDescription = null)
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text(sort.title)
+                            MiuixText(sort.title)
                         }
                         DropdownMenu(
                             expanded = sortMenu,
@@ -1238,11 +1254,11 @@ internal fun TaskManagerScreen(
                     }
                 } else if (error.isNotEmpty()) {
                     ErrorCard(raw = error)
-                    OutlinedButton(
+                    MiuixButton(
                         onClick = { refreshTick++ },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Retry")
+                        MiuixText("Retry")
                     }
                 } else if (tasks.isEmpty() && droppedCount == 0) {
                     EmptyState(
@@ -1261,11 +1277,11 @@ internal fun TaskManagerScreen(
                     // empty list — the state above would claim there is
                     // nothing to do (#430).
                     ErrorCard(raw = taskDropMessage(droppedCount))
-                    OutlinedButton(
+                    MiuixButton(
                         onClick = { refreshTick++ },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Retry")
+                        MiuixText("Retry")
                     }
                 } else if (visible.isEmpty()) {
                     // Both page-level warnings survive filtering: a query
@@ -1310,7 +1326,7 @@ internal fun TaskManagerScreen(
                     val syncedLabel = remember(lastSyncedAt, clockTick) {
                         formatLastSynced(lastSyncedAt, System.currentTimeMillis())
                     }
-                    Text(
+                    MiuixText(
                         "${visible.size} of ${tasks.size}" +
                             // No narrowing promise: search filters the fetched
                             // page client-side, so past the cap it cannot
@@ -1321,8 +1337,8 @@ internal fun TaskManagerScreen(
                             // rows were last fetched. Absent before the first
                             // successful load.
                             (syncedLabel?.let { " · synced $it" } ?: ""),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MiuixTheme.textStyles.footnote1,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                     )
                     // Unparseable rows are a gateway-shape problem the user
                     // can report, not a filter: the count sits with the
@@ -1359,13 +1375,13 @@ internal fun TaskManagerScreen(
                     sections.forEach { (bucket, rows) ->
                         Column(modifier = Modifier.fillMaxWidth()) {
                             if (bucket != null) {
-                                Text(
+                                MiuixText(
                                     "${bucket.title} · ${rows.size}",
-                                    style = MaterialTheme.typography.titleSmall,
+                                    style = MiuixTheme.textStyles.subtitle,
                                     color = if (bucket == DueBucket.Overdue) {
-                                        MaterialTheme.colorScheme.error
+                                        MiuixTheme.colorScheme.error
                                     } else {
-                                        MaterialTheme.colorScheme.primary
+                                        MiuixTheme.colorScheme.primary
                                     },
                                     modifier = Modifier.padding(top = 8.dp, bottom = 2.dp),
                                 )
@@ -1475,69 +1491,49 @@ internal fun TaskManagerScreen(
                 HintLine("Your tasks, shared with your assistant — changes here and from the assistant land in the same list.")
                 }
             }
-        }
-    }
 
-    val draft = editing
-    if (draft != null) {
-        ServerTaskDialog(
-            initial = draft,
-            isNew = draft.id.isEmpty(),
-            onDismiss = { editing = null },
-            onDelete = if (draft.id.isEmpty()) null else ({
-                editing = null
-                deleting = tasks.firstOrNull { it.id == draft.id }
-            }),
-            onSave = { next ->
-                // Unreachable via UI: Save stays disabled until the form is
-                // valid, with "Fill all * fields to enable Save." shown —
-                // but a race between composition and tap must still fail
-                // closed, never write a bad estimate. The dialog stays open
-                // on the bad value so the user fixes it in place.
-                val mins = next.estimatedMinutes.trim().toIntOrNull()
-                if (mins == null || mins < 0) {
-                    return@ServerTaskDialog
-                }
-                // Optimistic (#288): the dialog dismisses and the list
-                // patches instantly; the request runs in the background.
-                // Success patches the row with the server answer (revision
-                // included) — no full-reload flicker. Failure reverts.
-                // Offline just fails and reverts; no queue.
-                if (next.id.isEmpty()) {
-                    val rep = next.repeatOrNull()
-                    val tempId = "__pending__${System.nanoTime()}"
-                    val prev = tasks
-                    // Open task on the Done filter: nothing visible to patch
-                    // (see doDuplicate); the reload on the next resume
-                    // converges. Success and failure look the same here
-                    // (spin only, #603) — the row cannot render under this
-                    // filter, so switch filters to verify.
-                    tasks = if (filter == ServerTaskFilter.Done) {
-                        prev
-                    } else {
-                        listOf(
-                        ServerTask(
-                            id = tempId,
-                            name = next.name,
-                            speakName = next.speakName,
-                            description = next.description,
-                            dueDate = next.dueDate,
-                            dueTime = next.dueTime,
-                            estimatedMinutes = mins,
-                            repeatEvery = rep?.every ?: 0,
-                            repeatUnit = rep?.unit.orEmpty(),
-                            repeatDays = rep?.days.orEmpty(),
-                            repeatCustom = rep?.custom == true,
-                            repeatRule = rep?.text.orEmpty(),
-                            parallelable = next.parallelable,
-                        ),
-                    ) + prev
-                    }
+            // Overlay dialogs live INSIDE the scaffold content (not as siblings after it):
+            // OverlayDialog renders through the scaffold popup host. M3 sheets/pickers stay out.
+        val draft = editing
+        if (draft != null) {
+            ServerTaskDialog(
+                initial = draft,
+                isNew = draft.id.isEmpty(),
+                onDismiss = { editing = null },
+                onDelete = if (draft.id.isEmpty()) null else ({
                     editing = null
-                    markBusy(tempId)
-                    scope.launch {
-                        try {
-                            api.create(
+                    deleting = tasks.firstOrNull { it.id == draft.id }
+                }),
+                onSave = { next ->
+                    // Unreachable via UI: Save stays disabled until the form is
+                    // valid, with "Fill all * fields to enable Save." shown —
+                    // but a race between composition and tap must still fail
+                    // closed, never write a bad estimate. The dialog stays open
+                    // on the bad value so the user fixes it in place.
+                    val mins = next.estimatedMinutes.trim().toIntOrNull()
+                    if (mins == null || mins < 0) {
+                        return@ServerTaskDialog
+                    }
+                    // Optimistic (#288): the dialog dismisses and the list
+                    // patches instantly; the request runs in the background.
+                    // Success patches the row with the server answer (revision
+                    // included) — no full-reload flicker. Failure reverts.
+                    // Offline just fails and reverts; no queue.
+                    if (next.id.isEmpty()) {
+                        val rep = next.repeatOrNull()
+                        val tempId = "__pending__${System.nanoTime()}"
+                        val prev = tasks
+                        // Open task on the Done filter: nothing visible to patch
+                        // (see doDuplicate); the reload on the next resume
+                        // converges. Success and failure look the same here
+                        // (spin only, #603) — the row cannot render under this
+                        // filter, so switch filters to verify.
+                        tasks = if (filter == ServerTaskFilter.Done) {
+                            prev
+                        } else {
+                            listOf(
+                            ServerTask(
+                                id = tempId,
                                 name = next.name,
                                 speakName = next.speakName,
                                 description = next.description,
@@ -1550,153 +1546,186 @@ internal fun TaskManagerScreen(
                                 repeatCustom = rep?.custom == true,
                                 repeatRule = rep?.text.orEmpty(),
                                 parallelable = next.parallelable,
-                            ).fold(
-                                onSuccess = { created ->
-                                    // Only when the placeholder is still there to
-                                    // be replaced: if a filter change already
-                                    // dropped it, the server row is a genuine
-                                    // arrival and must animate in (#308).
-                                    if (tasks.any { it.id == tempId }) noteRowShown(created.id)
-                                    tasks = tasks.map { if (it.id == tempId) created else it }
-                                    pokeWidget()
-                                },
-                                onFailure = { e ->
-                                    tasks = prev
-                                    fail(e, next.name)
-                                },
-                            )
-                        } finally {
-                            unmarkBusy(tempId)
+                            ),
+                        ) + prev
                         }
-                    }
-                } else {
-                    // Only resend the recurrence when it actually
-                    // changed: an unrelated edit (a name tweak) must
-                    // not read as a repeat rewrite, and a task edited
-                    // by an older build keeps whatever cadence it has.
-                    val was = editing?.repeatOrNull()
-                    val nowRep = next.repeatOrNull()
-                    val repChanged = was != nowRep
-                    val prev = tasks
-                    val prevRow = prev.firstOrNull { it.id == next.id }
-                    var optimistic = (prevRow ?: ServerTask(id = next.id)).copy(
-                        name = next.name,
-                        speakName = next.speakName,
-                        description = next.description,
-                        dueDate = next.dueDate,
-                        dueTime = next.dueTime,
-                        estimatedMinutes = mins,
-                        parallelable = next.parallelable,
-                    )
-                    if (repChanged && nowRep != null) {
-                        optimistic = optimistic.copy(
-                            repeatEvery = nowRep.every,
-                            repeatUnit = nowRep.unit,
-                            repeatDays = nowRep.days,
-                            repeatCustom = nowRep.custom,
-                            repeatRule = nowRep.text,
+                        editing = null
+                        markBusy(tempId)
+                        scope.launch {
+                            try {
+                                api.create(
+                                    name = next.name,
+                                    speakName = next.speakName,
+                                    description = next.description,
+                                    dueDate = next.dueDate,
+                                    dueTime = next.dueTime,
+                                    estimatedMinutes = mins,
+                                    repeatEvery = rep?.every ?: 0,
+                                    repeatUnit = rep?.unit.orEmpty(),
+                                    repeatDays = rep?.days.orEmpty(),
+                                    repeatCustom = rep?.custom == true,
+                                    repeatRule = rep?.text.orEmpty(),
+                                    parallelable = next.parallelable,
+                                ).fold(
+                                    onSuccess = { created ->
+                                        // Only when the placeholder is still there to
+                                        // be replaced: if a filter change already
+                                        // dropped it, the server row is a genuine
+                                        // arrival and must animate in (#308).
+                                        if (tasks.any { it.id == tempId }) noteRowShown(created.id)
+                                        tasks = tasks.map { if (it.id == tempId) created else it }
+                                        pokeWidget()
+                                    },
+                                    onFailure = { e ->
+                                        tasks = prev
+                                        fail(e, next.name)
+                                    },
+                                )
+                            } finally {
+                                unmarkBusy(tempId)
+                            }
+                        }
+                    } else {
+                        // Only resend the recurrence when it actually
+                        // changed: an unrelated edit (a name tweak) must
+                        // not read as a repeat rewrite, and a task edited
+                        // by an older build keeps whatever cadence it has.
+                        val was = editing?.repeatOrNull()
+                        val nowRep = next.repeatOrNull()
+                        val repChanged = was != nowRep
+                        val prev = tasks
+                        val prevRow = prev.firstOrNull { it.id == next.id }
+                        var optimistic = (prevRow ?: ServerTask(id = next.id)).copy(
+                            name = next.name,
+                            speakName = next.speakName,
+                            description = next.description,
+                            dueDate = next.dueDate,
+                            dueTime = next.dueTime,
+                            estimatedMinutes = mins,
+                            parallelable = next.parallelable,
                         )
-                    }
-                    tasks = prev.map { if (it.id == next.id) optimistic else it }
-                    editing = null
-                    markBusy(next.id)
-                    scope.launch {
-                        try {
-                            api.update(
-                                id = next.id,
-                                name = next.name,
-                                speakName = next.speakName,
-                                description = next.description,
-                                dueDate = next.dueDate,
-                                dueTime = next.dueTime,
-                                estimatedMinutes = mins,
-                                repeatEvery = if (repChanged) nowRep?.every else null,
-                                repeatUnit = if (repChanged) nowRep?.unit else null,
-                                repeatDays = if (repChanged) nowRep?.days.orEmpty() else null,
-                                repeatCustom = if (repChanged) nowRep?.custom else null,
-                                repeatRule = if (repChanged) nowRep?.text else null,
-                                parallelable = next.parallelable,
-                                // The revision the dialog read, not a fresh
-                                // lookup: the task may have scrolled out of the
-                                // fetched page, and a null lookup would send
-                                // the edit unguarded (#184).
-                                expectedRevision = next.revision,
-                            ).fold(
-                                onSuccess = { saved ->
-                                    // Purge only when speech/schedule-relevant
-                                    // fields moved — or the pre-edit row is
-                                    // unknown: exactly the background
-                                    // schedule-diff's rule, so a
-                                    // description/repeat-only edit keeps live
-                                    // speech and notices on both paths (#470
-                                    // review). Posted visuals stay either
-                                    // way — the task itself is live.
-                                    val moved = prevRow == null ||
-                                        prevRow.name != next.name ||
-                                        prevRow.speakName != next.speakName ||
-                                        prevRow.dueDate != next.dueDate ||
-                                        prevRow.dueTime != next.dueTime ||
-                                        prevRow.estimatedMinutes != mins
-                                    if (moved) {
-                                        ReminderTts.dropTask(context, next.id)
-                                        ReminderTts.cancelFailures(context, next.id)
-                                    }
-                                    if (prevRow == null) {
-                                        // The row was not in the fetched page at
-                                        // all: backgrounded (#308) so pulling the
-                                        // list in does not blank what is on screen.
-                                        silentRefresh = true
-                                        refreshTick++
-                                    } else {
-                                        tasks = tasks.map { if (it.id == next.id) saved else it }
-                                    }
-                                    pokeWidget()
-                                },
-                                onFailure = { e ->
-                                    tasks = prev
-                                    if (isConflict(e)) {
-                                        // Someone else wrote first: reload silently,
-                                        // and reopen the draft once the fresh rows
-                                        // land (see the loader) — the edit is not
-                                        // lost, and the open dialog is the signal
-                                        // to reapply it onto the fresh rows (#603).
-                                        // A toast would fight the list it is
-                                        // describing. The reopened draft carries
-                                        // the fresh revision, so a re-save guards
-                                        // against the new server state instead of
-                                        // 409ing on the losing one again.
-                                        silentRefresh = true
-                                        refreshTick++
-                                        pendingReopen = next
-                                    }
-                                    fail(e, next.name)
-                                },
+                        if (repChanged && nowRep != null) {
+                            optimistic = optimistic.copy(
+                                repeatEvery = nowRep.every,
+                                repeatUnit = nowRep.unit,
+                                repeatDays = nowRep.days,
+                                repeatCustom = nowRep.custom,
+                                repeatRule = nowRep.text,
                             )
-                        } finally {
-                            unmarkBusy(next.id)
+                        }
+                        tasks = prev.map { if (it.id == next.id) optimistic else it }
+                        editing = null
+                        markBusy(next.id)
+                        scope.launch {
+                            try {
+                                api.update(
+                                    id = next.id,
+                                    name = next.name,
+                                    speakName = next.speakName,
+                                    description = next.description,
+                                    dueDate = next.dueDate,
+                                    dueTime = next.dueTime,
+                                    estimatedMinutes = mins,
+                                    repeatEvery = if (repChanged) nowRep?.every else null,
+                                    repeatUnit = if (repChanged) nowRep?.unit else null,
+                                    repeatDays = if (repChanged) nowRep?.days.orEmpty() else null,
+                                    repeatCustom = if (repChanged) nowRep?.custom else null,
+                                    repeatRule = if (repChanged) nowRep?.text else null,
+                                    parallelable = next.parallelable,
+                                    // The revision the dialog read, not a fresh
+                                    // lookup: the task may have scrolled out of the
+                                    // fetched page, and a null lookup would send
+                                    // the edit unguarded (#184).
+                                    expectedRevision = next.revision,
+                                ).fold(
+                                    onSuccess = { saved ->
+                                        // Purge only when speech/schedule-relevant
+                                        // fields moved — or the pre-edit row is
+                                        // unknown: exactly the background
+                                        // schedule-diff's rule, so a
+                                        // description/repeat-only edit keeps live
+                                        // speech and notices on both paths (#470
+                                        // review). Posted visuals stay either
+                                        // way — the task itself is live.
+                                        val moved = prevRow == null ||
+                                            prevRow.name != next.name ||
+                                            prevRow.speakName != next.speakName ||
+                                            prevRow.dueDate != next.dueDate ||
+                                            prevRow.dueTime != next.dueTime ||
+                                            prevRow.estimatedMinutes != mins
+                                        if (moved) {
+                                            ReminderTts.dropTask(context, next.id)
+                                            ReminderTts.cancelFailures(context, next.id)
+                                        }
+                                        if (prevRow == null) {
+                                            // The row was not in the fetched page at
+                                            // all: backgrounded (#308) so pulling the
+                                            // list in does not blank what is on screen.
+                                            silentRefresh = true
+                                            refreshTick++
+                                        } else {
+                                            tasks = tasks.map { if (it.id == next.id) saved else it }
+                                        }
+                                        pokeWidget()
+                                    },
+                                    onFailure = { e ->
+                                        tasks = prev
+                                        if (isConflict(e)) {
+                                            // Someone else wrote first: reload silently,
+                                            // and reopen the draft once the fresh rows
+                                            // land (see the loader) — the edit is not
+                                            // lost, and the open dialog is the signal
+                                            // to reapply it onto the fresh rows (#603).
+                                            // A toast would fight the list it is
+                                            // describing. The reopened draft carries
+                                            // the fresh revision, so a re-save guards
+                                            // against the new server state instead of
+                                            // 409ing on the losing one again.
+                                            silentRefresh = true
+                                            refreshTick++
+                                            pendingReopen = next
+                                        }
+                                        fail(e, next.name)
+                                    },
+                                )
+                            } finally {
+                                unmarkBusy(next.id)
+                            }
                         }
                     }
-                }
-            },
-        )
-    }
+                },
+            )
+        }
 
-    val target = deleting
-    if (target != null) {
-        AlertDialog(
-            onDismissRequest = { deleting = null },
-            title = { Text("Delete task?") },
-            text = { Text("“${target.name}” will be permanently deleted.") },
-            confirmButton = {
-                TextButton(
-                    onClick = { doDelete(target) },
-                    enabled = target.id !in busyIds && target.id !in exitingHere,
-                ) { Text("Delete") }
-            },
-            dismissButton = {
-                TextButton(onClick = { deleting = null }) { Text("Cancel") }
-            },
-        )
+        val target = deleting
+        if (target != null) {
+            OverlayDialog(
+                title = "Delete task?",
+                show = true,
+                onDismissRequest = { deleting = null },
+            ) {
+                MiuixText("“${target.name}” will be permanently deleted.")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    MiuixTextButton(
+                        text = "Cancel",
+                        onClick = { deleting = null },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(20.dp))
+                    MiuixTextButton(
+                        text = "Delete",
+                        onClick = { doDelete(target) },
+                        enabled = target.id !in busyIds && target.id !in exitingHere,
+                        colors = MiuixButtonDefaults.textButtonColorsPrimary(),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+        }
     }
 
     // Bulk move (#345): one date picker for the whole selection. The
@@ -1901,11 +1930,12 @@ internal fun ServerTaskRow(
     // only flips its state, so the flip itself is animated here; the Open
     // filter animates the whole row out instead (TaskRowSlot). Colour is what
     // animates — a strikethrough has no animatable form.
+    val scheme = MiuixTheme.colorScheme
     val nameColor by animateColorAsState(
         targetValue = if (done) {
-            MaterialTheme.colorScheme.onSurfaceVariant
+            scheme.onSurfaceVariantSummary
         } else {
-            MaterialTheme.colorScheme.onSurface
+            scheme.onSurface
         },
         animationSpec = tween(ROW_ANIM_MS),
         label = "taskRowName",
@@ -1962,7 +1992,7 @@ internal fun ServerTaskRow(
                     enabled = actionsEnabled,
                 )
             } else {
-            IconButton(onClick = onToggle, enabled = actionsEnabled) {
+            MiuixIconButton(onClick = onToggle, enabled = actionsEnabled) {
                 // Two different questions, two different answers. The ICON follows
                 // what is DRAWN (`done`), so a row that is leaving (#308) shows the
                 // filled check its dimmed, struck-through text already implies
@@ -1971,26 +2001,26 @@ internal fun ServerTaskRow(
                 // runs: the row is being completed, not reopened, and TalkBack
                 // reads the label, not the glyph.
                 if (done) {
-                    Icon(
+                    MiuixIcon(
                         Icons.Filled.CheckCircle,
                         contentDescription = if (task.isOpen()) "Complete task" else "Reopen task",
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = scheme.primary,
                         modifier = Modifier.size(26.dp),
                     )
                 } else {
-                    Icon(
+                    MiuixIcon(
                         Icons.Filled.RadioButtonUnchecked,
                         contentDescription = "Complete task",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = scheme.onSurfaceVariantSummary,
                         modifier = Modifier.size(26.dp),
                     )
                 }
             }
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(
+                MiuixText(
                     task.name,
-                    style = MaterialTheme.typography.bodyLarge,
+                    style = MiuixTheme.textStyles.body1,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
                     textDecoration = if (done) TextDecoration.LineThrough else null,
@@ -2002,25 +2032,25 @@ internal fun ServerTaskRow(
                 // not.
                 val dueBits = task.dueBits(today)
                 if (dueBits.isNotEmpty()) {
-                    Text(
+                    MiuixText(
                         dueBits,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MiuixTheme.textStyles.footnote1,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         fontWeight = if (overdue) FontWeight.SemiBold else null,
                         color = if (overdue) {
-                            MaterialTheme.colorScheme.error
+                            scheme.error
                         } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            scheme.onSurfaceVariantSummary
                         },
                     )
                 } else if (task.description.isNotEmpty()) {
-                    Text(
+                    MiuixText(
                         task.description,
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MiuixTheme.textStyles.footnote1,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = scheme.onSurfaceVariantSummary,
                     )
                 }
             }
@@ -2030,11 +2060,12 @@ internal fun ServerTaskRow(
             // the sheet's Skip. Open tasks in normal mode only: in bulk mode
             // taps toggle membership, and a closed task has nothing to skip.
             if (onSkip != null && task.isOpen() && !bulkMode) {
-                TextButton(
+                MiuixTextButton(
+                    text = "Skip",
                     onClick = onSkip,
                     enabled = actionsEnabled,
-                    contentPadding = PaddingValues(horizontal = 4.dp),
-                ) { Text("Skip") }
+                    insideMargin = PaddingValues(horizontal = 4.dp),
+                )
             }
         }
     }
@@ -2049,10 +2080,11 @@ private fun TaskSwipeBackground(
     skipAvailable: Boolean,
 ) {
     val direction = state.dismissDirection
+    val scheme = MiuixTheme.colorScheme
     val container = when (direction) {
         SwipeToDismissBoxValue.StartToEnd ->
-            if (skipAvailable) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent
-        SwipeToDismissBoxValue.EndToStart -> MaterialTheme.colorScheme.tertiaryContainer
+            if (skipAvailable) scheme.secondaryContainer else Color.Transparent
+        SwipeToDismissBoxValue.EndToStart -> scheme.tertiaryContainer
         SwipeToDismissBoxValue.Settled -> Color.Transparent
     }
     Row(
@@ -2065,19 +2097,19 @@ private fun TaskSwipeBackground(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (direction == SwipeToDismissBoxValue.StartToEnd && skipAvailable) {
-            Icon(
+            MiuixIcon(
                 Icons.Filled.SkipNext,
                 contentDescription = "Skip",
-                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                tint = scheme.onSecondaryContainer,
             )
         } else {
             Spacer(modifier = Modifier.width(24.dp))
         }
         if (direction == SwipeToDismissBoxValue.EndToStart) {
-            Icon(
+            MiuixIcon(
                 Icons.Filled.ContentCopy,
                 contentDescription = "Duplicate",
-                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                tint = scheme.onTertiaryContainer,
             )
         } else {
             Spacer(modifier = Modifier.width(24.dp))
@@ -2112,16 +2144,16 @@ internal fun ServerTaskDetailSheet(
             // button and the rest is noise — the row's own filter already
             // says where the task sits, and the Due line below still
             // highlights when the task is overdue.
-            Text(
+            MiuixText(
                 task.name,
-                style = MaterialTheme.typography.headlineSmall,
+                style = MiuixTheme.textStyles.title1,
                 modifier = Modifier.fillMaxWidth(),
             )
             if (task.description.isNotEmpty()) {
                 SelectionContainer {
-                    Text(
+                    MiuixText(
                         task.description,
-                        style = MaterialTheme.typography.bodyLarge,
+                        style = MiuixTheme.textStyles.body1,
                     )
                 }
             }
@@ -2185,34 +2217,35 @@ internal fun ServerTaskDetailSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Button(
+                MiuixButton(
                     onClick = onToggle,
                     enabled = actionsEnabled,
                     modifier = Modifier.weight(1f),
+                    colors = MiuixButtonDefaults.buttonColorsPrimary(),
                 ) {
-                    Text(if (task.isOpen()) "Complete" else "Reopen")
+                    MiuixText(if (task.isOpen()) "Complete" else "Reopen")
                 }
                 // Skip sits beside Complete (#345): the same skip the bulk
                 // bar and the notification action run, with the same
                 // silent-refresh behaviour as completing. Closed tasks keep
                 // Edit here instead.
                 if (task.isOpen()) {
-                    OutlinedButton(
+                    MiuixButton(
                         onClick = onSkip,
                         enabled = actionsEnabled,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Text("Skip")
+                        MiuixText("Skip")
                     }
                 } else {
-                    OutlinedButton(
+                    MiuixButton(
                         onClick = onEdit,
                         enabled = actionsEnabled,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.Filled.Edit, contentDescription = null)
+                        MiuixIcon(Icons.Filled.Edit, contentDescription = null)
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Edit")
+                        MiuixText("Edit")
                     }
                 }
             }
@@ -2223,25 +2256,28 @@ internal fun ServerTaskDetailSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    OutlinedButton(
+                    MiuixButton(
                         onClick = onEdit,
                         enabled = actionsEnabled,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.Filled.Edit, contentDescription = null)
+                        MiuixIcon(Icons.Filled.Edit, contentDescription = null)
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Edit")
+                        MiuixText("Edit")
                     }
-                    OutlinedButton(
+                    MiuixButton(
                         onClick = onDuplicate,
                         enabled = actionsEnabled,
                         modifier = Modifier.weight(1f),
                     ) {
-                        Icon(Icons.Filled.ContentCopy, contentDescription = null)
+                        MiuixIcon(Icons.Filled.ContentCopy, contentDescription = null)
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Duplicate")
+                        MiuixText("Duplicate")
                     }
                 }
+                // Destructive stays M3: the error-tinted outline carries the
+                // "this deletes" meaning, and Miuix button-color customization
+                // is unverified — a wrong guess here loses the warning.
                 OutlinedButton(
                     onClick = onDelete,
                     enabled = actionsEnabled,
@@ -2262,15 +2298,18 @@ internal fun ServerTaskDetailSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                OutlinedButton(
+                MiuixButton(
                     onClick = onDuplicate,
                     enabled = actionsEnabled,
                     modifier = Modifier.weight(1f),
                 ) {
-                    Icon(Icons.Filled.ContentCopy, contentDescription = null)
+                    MiuixIcon(Icons.Filled.ContentCopy, contentDescription = null)
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Duplicate")
+                    MiuixText("Duplicate")
                 }
+                // Destructive stays M3: the error-tinted outline carries the
+                // "this deletes" meaning, and Miuix button-color customization
+                // is unverified — a wrong guess here loses the warning.
                 OutlinedButton(
                     onClick = onDelete,
                     enabled = actionsEnabled,
@@ -2301,30 +2340,31 @@ internal fun DetailLine(
     Row(
         verticalAlignment = Alignment.Top,
     ) {
-        Icon(
+        val scheme = MiuixTheme.colorScheme
+        MiuixIcon(
             icon,
             contentDescription = null,
             tint = if (highlight) {
-                MaterialTheme.colorScheme.error
+                scheme.error
             } else {
-                MaterialTheme.colorScheme.onSurfaceVariant
+                scheme.onSurfaceVariantSummary
             },
             modifier = Modifier.padding(top = 2.dp),
         )
         Spacer(modifier = Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
-            Text(
+            MiuixText(
                 label,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MiuixTheme.textStyles.footnote1,
+                color = scheme.onSurfaceVariantSummary,
             )
-            Text(
+            MiuixText(
                 value,
-                style = MaterialTheme.typography.bodyLarge,
+                style = MiuixTheme.textStyles.body1,
                 color = if (highlight) {
-                    MaterialTheme.colorScheme.error
+                    scheme.error
                 } else {
-                    MaterialTheme.colorScheme.onSurface
+                    scheme.onSurface
                 },
             )
         }
@@ -2381,10 +2421,13 @@ internal fun ServerTaskDialog(
         repeat != null &&
         daysOnDueDate
 
-    AlertDialog(
+    // Shown conditionally by the caller, so `show` is a constant true —
+    // the dialog renders through the screen's Miuix scaffold popup host.
+    OverlayDialog(
+        title = if (isNew) "New task" else "Edit task",
+        show = true,
         onDismissRequest = onDismiss,
-        title = { Text(if (isNew) "New task" else "Edit task") },
-        text = {
+    ) {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -2613,9 +2656,9 @@ internal fun ServerTaskDialog(
                         checked = repeatCustom,
                         onCheckedChange = null,
                     )
-                    Text(
+                    MiuixText(
                         "Custom condition",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MiuixTheme.textStyles.body2,
                     )
                 }
                 OutlinedTextField(
@@ -2663,21 +2706,37 @@ internal fun ServerTaskDialog(
                         onCheckedChange = null,
                     )
                     Column {
-                        Text(
+                        MiuixText(
                             "Can run in parallel",
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MiuixTheme.textStyles.body2,
                         )
-                        Text(
+                        MiuixText(
                             "Runs alongside other tasks",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
+            Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (onDelete != null) {
+                MiuixTextButton(
+                    text = "Delete",
+                    onClick = onDelete,
+                    colors = MiuixButtonDefaults.textButtonColorsPrimary(),
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            MiuixTextButton(
+                text = "Cancel",
+                onClick = onDismiss,
+                modifier = Modifier.weight(1f),
+            )
+            MiuixTextButton(
+                text = "Save",
                 onClick = {
                     onSave(
                         initial.copy(
@@ -2701,22 +2760,16 @@ internal fun ServerTaskDialog(
                         )
                     )
                 },
-                // Save stays gated on validity alone: the dialog
-                // dismisses instantly on save and the request runs in the
-                // background (#288), so there is no in-flight state to gate
-                // on here.
-                enabled = formValid,
-            ) { Text("Save") }
-        },
-        dismissButton = {
-            Row {
-                if (onDelete != null) {
-                    TextButton(onClick = onDelete) { Text("Delete") }
-                }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+                    // Save stays gated on validity alone: the dialog
+                    // dismisses instantly on save and the request runs in the
+                    // background (#288), so there is no in-flight state to gate
+                    // on here.
+                    enabled = formValid,
+                    colors = MiuixButtonDefaults.textButtonColorsPrimary(),
+                    modifier = Modifier.weight(1f),
+                )
             }
-        },
-    )
+    }
     if (showDatePicker) {
         DueDatePickerDialog(
             initial = dueDate,
@@ -2736,10 +2789,10 @@ internal fun ServerTaskDialog(
 /** Small section header inside the task dialog form. */
 @Composable
 internal fun FormLabel(text: String) {
-    Text(
+    MiuixText(
         text,
-        style = MaterialTheme.typography.labelLarge,
-        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        style = MiuixTheme.textStyles.subtitle,
+        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
         modifier = Modifier.padding(top = 4.dp),
     )
 }
