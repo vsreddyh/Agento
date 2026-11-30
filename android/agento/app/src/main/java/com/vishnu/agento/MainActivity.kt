@@ -16,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Assignment
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
@@ -39,7 +40,7 @@ import java.util.Locale
 import kotlinx.coroutines.launch
 
 /** Sidebar destinations for the thin phone client (#493, #571): Tasks/Projects,
- * Task Manager, Files, Money and Settings. Chat and the agent-management
+ * Task Manager, Files, Money, Health and Settings. Chat and the agent-management
  * screens are gone. */
 // #584 TEMP-REMOVE (∃-Mail): no mail entry until the feature returns.
 private enum class Destination(val title: String) {
@@ -48,6 +49,7 @@ private enum class Destination(val title: String) {
     Storage("Files"),
     // Reports("∃-Mail"),
     Money("Money"),
+    Health("Health"),
     Settings("Settings"),
 }
 
@@ -57,6 +59,7 @@ private fun Destination.icon() = when (this) {
     Destination.Storage -> Icons.Filled.Folder
     // #584 TEMP-REMOVE (∃-Mail): Destination.Reports -> Icons.Filled.Mail
     Destination.Money -> Icons.Filled.AccountBalanceWallet
+    Destination.Health -> Icons.Filled.Favorite
     Destination.Settings -> Icons.Filled.Settings
 }
 
@@ -279,6 +282,10 @@ class MainActivity : ComponentActivity() {
                                 //     onUnreadChanged = { reportsUnread = it },
                                 // )
                                 Destination.Money -> MoneyScreen(
+                                    onMenu = { scope.launch { drawerState.open() } },
+                                )
+                                Destination.Health -> HealthScreen(
+                                    model = healthModel,
                                     onMenu = { scope.launch { drawerState.open() } },
                                 )
                                 Destination.Settings -> SettingsScreen(
