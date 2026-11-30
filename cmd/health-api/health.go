@@ -286,6 +286,7 @@ func registerHealth(mux *http.ServeMux) {
 	mux.HandleFunc("/health", health)
 	mux.HandleFunc("/health/", health)
 	mux.HandleFunc("/api/health/sync", sync)
+	registerHealthReads(mux)
 }
 
 // boundedDetail scrubs a driver/decode error and caps it for API bodies:
