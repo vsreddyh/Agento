@@ -8,6 +8,12 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.15.5]
+- **Files go HyperOS (#623).** The tree rows, top bar and delete confirm
+  are Miuix — folders press with the HyperOS sink effect, and the delete
+  prompt is an overlay dialog inside the scaffold content. Same tree,
+  same uploads/downloads/deletes — verify on device.
+
 ## [9.15.4]
 - **Task Manager goes HyperOS (#623).** Both top bars, rows, swipe
   backdrops, headers and the detail sheet are Miuix; the add/edit and
