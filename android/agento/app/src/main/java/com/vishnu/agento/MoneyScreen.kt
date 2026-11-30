@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
@@ -77,6 +78,10 @@ internal fun MoneyScreen(
     // Set when the pickers' source lists fail to load: the dialog shows
     // the failure with a retry instead of silently filing under fallbacks.
     var listsFailed by remember { mutableStateOf(false) }
+    // Manage-accounts sheet state; the dialog composes inside the scaffold
+    // below alongside the log sheet.
+    var managing by remember { mutableStateOf(false) }
+    var acctSaving by remember { mutableStateOf(false) }
 
     fun fail(e: Throwable) {
         val fe = friendlyError(e.message ?: e.javaClass.simpleName)
@@ -147,6 +152,58 @@ internal fun MoneyScreen(
 
     LaunchedEffect(Unit) { load() }
 
+    fun createAcct(name: String, type: String, openingPaise: Long, onDone: () -> Unit = {}) {
+        if (acctSaving) return
+        acctSaving = true
+        scope.launch {
+            MoneyApi(context).createAccount(name, type, openingPaise).fold(
+                onSuccess = {
+                    toasts.toast("Account created.", ToastKind.Success)
+                    load(silent = true)
+                    onDone()
+                },
+                onFailure = { fail(it) },
+            )
+            acctSaving = false
+        }
+    }
+
+    fun editAcct(id: String, newName: String?, type: String?, openingPaise: Long?, onDone: () -> Unit = {}) {
+        if (acctSaving) return
+        if (newName == null && type == null && openingPaise == null) {
+            toasts.toast("Already up to date — no changes to save.", ToastKind.Info)
+            return
+        }
+        acctSaving = true
+        scope.launch {
+            MoneyApi(context).editAccount(id, newName, type, openingPaise).fold(
+                onSuccess = {
+                    toasts.toast("Account saved.", ToastKind.Success)
+                    load(silent = true)
+                    onDone()
+                },
+                onFailure = { fail(it) },
+            )
+            acctSaving = false
+        }
+    }
+
+    fun toggleArchiveAcct(a: MoneyAccount) {
+        if (acctSaving) return
+        acctSaving = true
+        scope.launch {
+            (if (a.archived) MoneyApi(context).unarchiveAccount(a.id)
+            else MoneyApi(context).archiveAccount(a.id)).fold(
+                onSuccess = {
+                    toasts.toast(if (a.archived) "Account unarchived." else "Account archived.", ToastKind.Success)
+                    load(silent = true)
+                },
+                onFailure = { fail(it) },
+            )
+            acctSaving = false
+        }
+    }
+
     // Account drill-in is in-screen state (not a destination): back returns
     // to balances without touching navigation.
     val open = openAccount
@@ -175,6 +232,9 @@ internal fun MoneyScreen(
                     MiuixIconButton(onClick = { logging = true }, enabled = !busy) {
                         MiuixIcon(Icons.Filled.Add, contentDescription = "Log transaction")
                     }
+                    MiuixIconButton(onClick = { managing = true }, enabled = !busy) {
+                        MiuixIcon(Icons.Filled.ManageAccounts, contentDescription = "Manage accounts")
+                    }
                     MiuixIconButton(onClick = { load() }, enabled = !busy) {
                         MiuixIcon(Icons.Filled.Refresh, contentDescription = "Refresh")
                     }
@@ -194,7 +254,7 @@ internal fun MoneyScreen(
                 EmptyState(
                     icon = Icons.Filled.AccountBalanceWallet,
                     title = "No accounts yet",
-                    subtitle = "Accounts are created by the agent. Balances appear here once they exist.",
+                    subtitle = "Create one with Manage accounts above — balances appear here once they exist.",
                 )
             }
             if (accounts.isNotEmpty()) {
@@ -275,6 +335,16 @@ internal fun MoneyScreen(
                 onSave = ::saveNew,
                 onDelete = null,
                 saving = saving,
+            )
+        }
+        if (managing) {
+            MoneyAccountsDialog(
+                accounts = accounts,
+                onDismiss = { if (!acctSaving) managing = false },
+                onCreate = ::createAcct,
+                onEdit = ::editAcct,
+                onToggleArchive = ::toggleArchiveAcct,
+                saving = acctSaving,
             )
         }
         ToastHost(center = toasts, modifier = Modifier.fillMaxWidth())
@@ -927,5 +997,198 @@ private fun MoneyTransactionDialog(
             onConfirm = { date = it; showDate = false },
             onDismiss = { showDate = false },
         )
+    }
+}
+
+private val MONEY_ACCOUNT_TYPES = listOf("cash", "bank", "card", "wallet", "other")
+
+/** Parses an opening-balance rupees field into paise. Blank means zero
+ * (a fresh account starts flat); otherwise a signed decimal with at most
+ * 2 places inside int64 range. Null means invalid. */
+internal fun parseOpeningToPaise(raw: String): Long? {
+    val t = raw.trim()
+    if (t.isEmpty()) return 0L
+    return try {
+        val bd = java.math.BigDecimal(t)
+        if (bd.scale() > 2) return null
+        val paise = bd.movePointRight(2)
+        if (paise > java.math.BigDecimal(Long.MAX_VALUE) ||
+            paise < java.math.BigDecimal(Long.MIN_VALUE)
+        ) return null
+        paise.toLong()
+    } catch (_: Exception) {
+        null
+    }
+}
+
+/**
+ * Manage-accounts sheet: create, rename/retype/reseed, archive/unarchive.
+ * Archive is reversible so it applies immediately with a toast; creates
+ * and edits validate inline (non-blank name, parseable opening). Must
+ * compose inside a Miuix scaffold like the transaction dialog.
+ */
+@Composable
+private fun MoneyAccountsDialog(
+    accounts: List<MoneyAccount>,
+    onDismiss: () -> Unit,
+    onCreate: (name: String, type: String, openingPaise: Long, onDone: () -> Unit) -> Unit,
+    onEdit: (id: String, newName: String?, type: String?, openingPaise: Long?, onDone: () -> Unit) -> Unit,
+    onToggleArchive: (MoneyAccount) -> Unit,
+    saving: Boolean,
+) {
+    var formOpen by remember { mutableStateOf(false) }
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var name by remember { mutableStateOf("") }
+    var type by remember { mutableStateOf("cash") }
+    var openingText by remember { mutableStateOf("") }
+
+    fun openCreate() {
+        editingId = null
+        name = ""
+        type = "cash"
+        openingText = ""
+        formOpen = true
+    }
+
+    fun openEdit(a: MoneyAccount) {
+        editingId = a.id
+        name = a.name
+        type = a.type.ifBlank { "cash" }
+        openingText = ""
+        formOpen = true
+    }
+
+    val openingPaise = remember(openingText) { parseOpeningToPaise(openingText) }
+    val editing = editingId?.let { id -> accounts.firstOrNull { it.id == id } }
+    val hint = if (!formOpen) null else when {
+        name.isBlank() -> "Enter an account name."
+        openingPaise == null -> "Opening balance must be a number with at most 2 decimals."
+        else -> null
+    }
+    val valid = hint == null && !saving
+
+    OverlayDialog(
+        title = "Manage accounts",
+        show = true,
+        onDismissRequest = onDismiss,
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (!formOpen) {
+                MiuixButton(
+                    onClick = ::openCreate,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    MiuixText("New account")
+                }
+                accounts.forEach { a ->
+                    MiuixCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                MiuixText(
+                                    a.name.ifEmpty { "(unnamed account)" },
+                                    style = MiuixTheme.textStyles.body1,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                val sub = buildString {
+                                    if (a.type.isNotEmpty()) append(a.type)
+                                    if (a.archived) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append("archived")
+                                    }
+                                }
+                                if (sub.isNotEmpty()) {
+                                    MiuixText(
+                                        sub,
+                                        style = MiuixTheme.textStyles.footnote2,
+                                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                    )
+                                }
+                            }
+                            MiuixTextButton(
+                                text = "Edit",
+                                onClick = { openEdit(a) },
+                                enabled = !saving,
+                            )
+                            MiuixTextButton(
+                                text = if (a.archived) "Unarchive" else "Archive",
+                                onClick = { onToggleArchive(a) },
+                                enabled = !saving,
+                            )
+                        }
+                    }
+                }
+                MiuixTextButton(
+                    text = "Done",
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(if (editing == null) "Name" else "New name") },
+                    placeholder = { Text("Cash") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                PrefsSpinner(
+                    title = "Type",
+                    value = type,
+                    options = MONEY_ACCOUNT_TYPES.map { it to it },
+                    onPick = { type = it },
+                )
+                OutlinedTextField(
+                    value = openingText,
+                    onValueChange = { openingText = it },
+                    label = { Text(if (editing == null) "Opening balance (₹, optional)" else "New opening (₹, blank keeps)") },
+                    placeholder = { Text("0.00") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (hint != null) HintLine(hint)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MiuixTextButton(
+                        text = "Back",
+                        onClick = { formOpen = false },
+                        enabled = !saving,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MiuixTextButton(
+                        text = if (editing == null) "Create" else "Save",
+                        onClick = {
+                            // The form only closes on success (via onDone):
+                            // a failure keeps the typed values so nothing
+                            // is lost, mirroring the transaction sheets.
+                            val close = { formOpen = false }
+                            val id = editingId
+                            if (id == null) {
+                                onCreate(name.trim(), type, openingPaise ?: 0L, close)
+                            } else {
+                                val orig = editing
+                                val newName = name.trim().takeIf { it != orig?.name }
+                                val newType = type.takeIf { it != (orig?.type?.ifBlank { "cash" }) }
+                                // Blank opening keeps the stored seed; a
+                                // typed value (including explicit zero)
+                                // reseeds.
+                                val newOpening = if (openingText.isBlank()) null else openingPaise
+                                onEdit(id, newName, newType, newOpening, close)
+                            }
+                        },
+                        enabled = valid,
+                        colors = MiuixButtonDefaults.textButtonColorsPrimary(),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
     }
 }

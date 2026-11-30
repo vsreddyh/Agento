@@ -378,4 +378,50 @@ class MoneyApi(context: Context) {
     suspend fun listCategories(): Result<List<String>> = withContext(Dispatchers.IO) {
         call("/api/money/categories").mapCatching { parseMoneyCategories(it) }
     }
+
+    /** Creates one account. Type is cash|bank|card|wallet|other (blank
+     * defaults server-side); opening seed is int64 paise and may be
+     * negative. Returns the new row id. */
+    suspend fun createAccount(
+        name: String,
+        type: String,
+        openingPaise: Long = 0L,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+            .put("name", name)
+            .put("type", type)
+            .put("balance_paise", openingPaise)
+        callJson("POST", "/api/money/accounts", body).mapCatching { text ->
+            val root = runCatching { JSONObject(text) }.getOrNull()
+                ?: throw RuntimeException(MONEY_SHAPE_ERROR)
+            val acct = root.optJSONObject("account")
+                ?: throw RuntimeException(MONEY_SHAPE_ERROR)
+            optJsonStr(acct, "id").ifEmpty { throw RuntimeException(MONEY_SHAPE_ERROR) }
+        }
+    }
+
+    /** Renames/retypes/reseeds one account by id. Null fields are left
+     * alone; at least one must be non-null or the server 422s. */
+    suspend fun editAccount(
+        id: String,
+        newName: String? = null,
+        type: String? = null,
+        openingPaise: Long? = null,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val body = JSONObject()
+        if (newName != null) body.put("new_name", newName)
+        if (type != null) body.put("type", type)
+        if (openingPaise != null) body.put("opening_balance_paise", openingPaise)
+        callJson("PATCH", "/api/money/accounts/${encode(id)}", body).map { }
+    }
+
+    /** Archives one account by id (rows stay, new writes to it 422). */
+    suspend fun archiveAccount(id: String): Result<Unit> = withContext(Dispatchers.IO) {
+        callJson("POST", "/api/money/accounts/${encode(id)}/archive", null).map { }
+    }
+
+    /** Unarchives one account by id. */
+    suspend fun unarchiveAccount(id: String): Result<Unit> = withContext(Dispatchers.IO) {
+        callJson("POST", "/api/money/accounts/${encode(id)}/unarchive", null).map { }
+    }
 }

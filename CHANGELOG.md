@@ -8,6 +8,12 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.17.0]
+- **Money accounts go full client (#632).** Manage accounts from the Money
+  screen: create with type and optional opening balance, rename/retype/
+  reseed, archive and unarchive — over the Phase A account endpoints with
+  the same validation as the agent path. Categories and budgets arrive next.
+
 ## [9.16.0]
 - **Money transactions go full client (#632).** Log new transactions from either
   screen, tap a row to edit it, delete with a confirm step — all over the
