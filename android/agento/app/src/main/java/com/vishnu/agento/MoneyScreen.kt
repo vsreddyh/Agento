@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Label
 import androidx.compose.material.icons.filled.ManageAccounts
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -87,6 +88,10 @@ internal fun MoneyScreen(
     // accounts sheets.
     var managingCats by remember { mutableStateOf(false) }
     var catSaving by remember { mutableStateOf(false) }
+    // Manage-budgets sheet state; shares the scaffold with the other sheets.
+    var managingBudgets by remember { mutableStateOf(false) }
+    var budgetSaving by remember { mutableStateOf(false) }
+    var budgets by remember { mutableStateOf<List<MoneyBudget>>(emptyList()) }
 
     fun fail(e: Throwable) {
         val fe = friendlyError(e.message ?: e.javaClass.simpleName)
@@ -113,6 +118,12 @@ internal fun MoneyScreen(
             // filing under ["other"].
             MoneyApi(context).listCategories().fold(
                 onSuccess = { categories = it; listsFailed = false },
+                onFailure = { listsFailed = true },
+            )
+            // Budgets feed the manage-budgets sheet; a failed fetch rides
+            // the same flag so the sheet shows a retry, not an empty list.
+            MoneyApi(context).listBudgets().fold(
+                onSuccess = { budgets = it },
                 onFailure = { listsFailed = true },
             )
             busy = false
@@ -261,6 +272,54 @@ internal fun MoneyScreen(
         }
     }
 
+    fun createBudget(category: String, month: String, limitPaise: Long, onDone: () -> Unit = {}) {
+        if (budgetSaving) return
+        budgetSaving = true
+        scope.launch {
+            MoneyApi(context).createBudget(category, month, limitPaise).fold(
+                onSuccess = {
+                    toasts.toast("Budget created.", ToastKind.Success)
+                    load(silent = true)
+                    onDone()
+                },
+                onFailure = { fail(it) },
+            )
+            budgetSaving = false
+        }
+    }
+
+    fun updateBudget(id: String, limitPaise: Long, onDone: () -> Unit = {}) {
+        if (budgetSaving) return
+        budgetSaving = true
+        scope.launch {
+            MoneyApi(context).updateBudget(id, limitPaise).fold(
+                onSuccess = {
+                    toasts.toast("Budget saved.", ToastKind.Success)
+                    load(silent = true)
+                    onDone()
+                },
+                onFailure = { fail(it) },
+            )
+            budgetSaving = false
+        }
+    }
+
+    fun deleteBudget(id: String, onDone: () -> Unit = {}) {
+        if (budgetSaving) return
+        budgetSaving = true
+        scope.launch {
+            MoneyApi(context).deleteBudget(id).fold(
+                onSuccess = {
+                    toasts.toast("Budget deleted.", ToastKind.Success)
+                    load(silent = true)
+                    onDone()
+                },
+                onFailure = { fail(it) },
+            )
+            budgetSaving = false
+        }
+    }
+
     // Account drill-in is in-screen state (not a destination): back returns
     // to balances without touching navigation.
     val open = openAccount
@@ -294,6 +353,9 @@ internal fun MoneyScreen(
                     }
                     MiuixIconButton(onClick = { managingCats = true }, enabled = !busy) {
                         MiuixIcon(Icons.Filled.Label, contentDescription = "Manage categories")
+                    }
+                    MiuixIconButton(onClick = { managingBudgets = true }, enabled = !busy) {
+                        MiuixIcon(Icons.Filled.Savings, contentDescription = "Manage budgets")
                     }
                     MiuixIconButton(onClick = { load() }, enabled = !busy) {
                         MiuixIcon(Icons.Filled.Refresh, contentDescription = "Refresh")
@@ -419,6 +481,21 @@ internal fun MoneyScreen(
                 onPreviewDelete = { name, to -> api.deleteCategoryPreview(name, to) },
                 onDelete = ::deleteCat,
                 saving = catSaving,
+            )
+        }
+        if (managingBudgets) {
+            val api = remember(context) { MoneyApi(context) }
+            MoneyBudgetsDialog(
+                budgets = budgets,
+                categories = categories,
+                listsFailed = listsFailed,
+                onReloadLists = { load(silent = true) },
+                onDismiss = { if (!budgetSaving) managingBudgets = false },
+                onCreate = ::createBudget,
+                onUpdate = ::updateBudget,
+                onPreviewDelete = { id -> api.deleteBudgetPreview(id) },
+                onDelete = ::deleteBudget,
+                saving = budgetSaving,
             )
         }
         ToastHost(center = toasts, modifier = Modifier.fillMaxWidth())
@@ -1502,6 +1579,309 @@ private fun MoneyCategoriesDialog(
                                 onCreate(name.trim(), close)
                             } else {
                                 onRename(edit, name.trim(), close)
+                            }
+                        },
+                        enabled = valid,
+                        colors = MiuixButtonDefaults.textButtonColorsPrimary(),
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** YYYY-MM shape check for the budget month field. */
+internal fun isValidBudgetMonth(raw: String): Boolean {
+    val t = raw.trim()
+    if (!t.matches(Regex("\\d{4}-\\d{2}"))) return false
+    val m = t.substring(5, 7).toIntOrNull() ?: return false
+    return m in 1..12
+}
+
+/**
+ * Manage-budgets sheet: per-category monthly limits. Create files a
+ * (category, month) version, edit replaces its limit, delete previews what
+ * governs the month afterwards (an earlier version or unbudgeted). The form
+ * only closes on success so a failure keeps typed input. Must compose
+ * inside a Miuix scaffold.
+ */
+@Composable
+private fun MoneyBudgetsDialog(
+    budgets: List<MoneyBudget>,
+    categories: List<String>,
+    listsFailed: Boolean = false,
+    onReloadLists: () -> Unit = {},
+    onDismiss: () -> Unit,
+    onCreate: (category: String, month: String, limitPaise: Long, onDone: () -> Unit) -> Unit,
+    onUpdate: (id: String, limitPaise: Long, onDone: () -> Unit) -> Unit,
+    onPreviewDelete: suspend (id: String) -> Result<MoneyApi.BudgetDeletePreview>,
+    onDelete: (id: String, onDone: () -> Unit) -> Unit,
+    saving: Boolean,
+) {
+    val scope = rememberCoroutineScope()
+    var monthFilter by remember { mutableStateOf(java.time.YearMonth.now(IST).toString()) }
+    var formOpen by remember { mutableStateOf(false) }
+    var editingId by remember { mutableStateOf<String?>(null) }
+    var category by remember { mutableStateOf("") }
+    var month by remember { mutableStateOf("") }
+    var limitText by remember { mutableStateOf("") }
+    var deletingId by remember { mutableStateOf<String?>(null) }
+    var preview by remember { mutableStateOf<MoneyApi.BudgetDeletePreview?>(null) }
+    var previewBusy by remember { mutableStateOf(false) }
+    var previewError by remember { mutableStateOf("") }
+
+    fun openCreate() {
+        editingId = null
+        category = ""
+        month = java.time.YearMonth.now(IST).toString()
+        limitText = ""
+        formOpen = true
+    }
+
+    fun openEdit(b: MoneyBudget) {
+        editingId = b.id
+        category = b.category
+        month = b.month
+        limitText = paiseToRupeesInput(b.limitPaise)
+        formOpen = true
+    }
+
+    fun loadPreview(id: String) {
+        previewBusy = true
+        scope.launch {
+            val req = id
+            onPreviewDelete(req).fold(
+                onSuccess = { if (deletingId == req) preview = it },
+                onFailure = {
+                    if (deletingId == req) {
+                        val fe = friendlyError(it.message ?: it.javaClass.simpleName)
+                        previewError = "${fe.title} — ${fe.nextStep}"
+                    }
+                },
+            )
+            if (deletingId == req) previewBusy = false
+        }
+    }
+
+    fun openDelete(id: String) {
+        deletingId = id
+        preview = null
+        previewError = ""
+        loadPreview(id)
+    }
+
+    val editing = editingId?.let { id -> budgets.firstOrNull { it.id == id } }
+    val limitPaise = remember(limitText) { parseRupeesToPaise(limitText) }
+    val hint = if (!formOpen) null else when {
+        editing == null && category.isBlank() -> "Pick a category."
+        // Salary is income: the server always rejects budgeting it, so it
+        // never reaches the spinner — this is the belt-and-braces path.
+        editing == null && category == "salary" -> "Salary is income and can't be budgeted."
+        !isValidBudgetMonth(if (editing == null) month else editing.month) -> "Month must look like 2026-11."
+        limitPaise == null -> rupeesProblem(limitText) ?: "Enter a limit above ₹0."
+        editing != null && limitPaise == editing.limitPaise -> "Already at this limit — change it to save."
+        else -> null
+    }
+    val valid = hint == null && !saving && !listsFailed
+    // Carry-forward model: the row governing a category for the filter
+    // month is the greatest month <= it, not the same-stamped row. An
+    // invalid filter falls back to exact matching so typing never blanks
+    // the list mid-keystroke into something stranger.
+    val shown = remember(budgets, monthFilter) {
+        val f = monthFilter.trim()
+        if (!isValidBudgetMonth(f)) {
+            budgets.filter { it.month == f }.sortedBy { it.category }
+        } else {
+            budgets.groupBy { it.category }.values.mapNotNull { rows ->
+                rows.filter { it.month <= f }.maxByOrNull { it.month }
+            }.sortedBy { it.category }
+        }
+    }
+
+    OverlayDialog(
+        title = "Manage budgets",
+        show = true,
+        onDismissRequest = { if (!saving) onDismiss() },
+    ) {
+        Column(
+            modifier = Modifier.verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val del = deletingId
+            if (listsFailed) {
+                // Either source can trip the shared flag: name both so a
+                // budgets-endpoint failure doesn't misdirect to categories.
+                MiuixText("Couldn't load categories and budgets — check the connection, then reload.")
+                MiuixTextButton(
+                    text = "Reload lists",
+                    onClick = onReloadLists,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else if (del != null) {
+                if (previewBusy) {
+                    MiuixText("Checking what governs the month afterwards…")
+                    MiuixTextButton(
+                        text = "Cancel",
+                        onClick = { deletingId = null },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else if (previewError.isNotEmpty()) {
+                    MiuixText(previewError)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MiuixTextButton(
+                            text = "Cancel",
+                            onClick = { deletingId = null },
+                            modifier = Modifier.weight(1f),
+                        )
+                        MiuixTextButton(
+                            text = "Retry",
+                            onClick = {
+                                previewError = ""
+                                loadPreview(del)
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                } else {
+                    val p = preview
+                    if (p == null) {
+                        MiuixText("Couldn't load the removal preview.")
+                    } else if (p.unbudgeted) {
+                        MiuixText("Delete the ${p.category} budget for ${p.month} (${formatPaise(p.limitPaise)})? The month becomes unbudgeted.")
+                    } else {
+                        MiuixText("Delete the ${p.category} budget for ${p.month} (${formatPaise(p.limitPaise)})? It falls back to ${p.fallsBackToMonth} (${formatPaise(p.fallsBackToLimitPaise)}).")
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MiuixTextButton(
+                            text = "Cancel",
+                            onClick = { deletingId = null },
+                            enabled = !saving,
+                            modifier = Modifier.weight(1f),
+                        )
+                        MiuixTextButton(
+                            text = "Delete",
+                            onClick = { onDelete(del) { deletingId = null } },
+                            enabled = !saving && p != null,
+                            colors = MiuixButtonDefaults.textButtonColorsPrimary(),
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            } else if (!formOpen) {
+                OutlinedTextField(
+                    value = monthFilter,
+                    onValueChange = { monthFilter = it },
+                    label = { Text("Month (YYYY-MM)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                MiuixButton(
+                    onClick = ::openCreate,
+                    enabled = !saving,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    MiuixText("New budget")
+                }
+                if (shown.isEmpty()) {
+                    MiuixText("No budgets in force for ${monthFilter.trim().ifBlank { "this filter" }} yet.")
+                }
+                shown.forEach { b ->
+                    MiuixCard(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                MiuixText(
+                                    b.category.ifBlank { "(blank)" },
+                                    style = MiuixTheme.textStyles.body1,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                MiuixText(
+                                    // Carried rows govern the filter month
+                                    // from an earlier stamp: say so, or the
+                                    // older month reads as a filter miss.
+                                    if (b.month == monthFilter.trim()) b.month
+                                    else "${b.month} (carried forward)",
+                                    style = MiuixTheme.textStyles.footnote2,
+                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                )
+                            }
+                            MiuixText(
+                                formatPaise(b.limitPaise),
+                                style = MiuixTheme.textStyles.body1.copy(fontWeight = FontWeight.Bold),
+                            )
+                            MiuixTextButton(
+                                text = "Edit",
+                                onClick = { openEdit(b) },
+                                enabled = !saving,
+                            )
+                            MiuixTextButton(
+                                text = "Delete",
+                                onClick = { openDelete(b.id) },
+                                enabled = !saving,
+                            )
+                        }
+                    }
+                }
+                MiuixTextButton(
+                    text = "Done",
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            } else {
+                if (editing == null) {
+                    PrefsSpinner(
+                        title = "Category",
+                        value = category,
+                        // Salary is income and can never be budgeted (the
+                        // server 422s it), so it never reaches the picker.
+                        options = ((categories - "salary") + category).distinct()
+                            .filter { it.isNotEmpty() }.map { it to it },
+                        unknownLabel = { "(archived) $it" },
+                        onPick = { category = it },
+                    )
+                    OutlinedTextField(
+                        value = month,
+                        onValueChange = { month = it },
+                        label = { Text("Month (YYYY-MM)") },
+                        placeholder = { Text(java.time.YearMonth.now(IST).toString()) },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    MiuixText("${editing.category} · ${editing.month}")
+                }
+                OutlinedTextField(
+                    value = limitText,
+                    onValueChange = { limitText = it },
+                    label = { Text("Monthly limit (₹)") },
+                    placeholder = { Text("10000.00") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (hint != null) HintLine(hint)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    MiuixTextButton(
+                        text = "Back",
+                        onClick = { formOpen = false },
+                        enabled = !saving,
+                        modifier = Modifier.weight(1f),
+                    )
+                    MiuixTextButton(
+                        text = if (editing == null) "Create" else "Save",
+                        onClick = {
+                            val close = { formOpen = false }
+                            val id = editingId
+                            if (id == null) {
+                                onCreate(category.trim(), month.trim(), limitPaise ?: 0L, close)
+                            } else {
+                                onUpdate(id, limitPaise ?: 0L, close)
                             }
                         },
                         enabled = valid,

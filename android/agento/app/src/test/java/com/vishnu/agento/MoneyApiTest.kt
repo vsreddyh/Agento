@@ -284,3 +284,57 @@ class ParseMoneyCategoryRefsTest {
         }
     }
 }
+/** Budget envelopes: strict shapes, fail-closed previews. */
+class MoneyBudgetsTest {
+
+    @Test
+    fun `parses budget rows`() {
+        val out = parseMoneyBudgets("""{"ok":true,"rows":[{"id":"abc","category":"food","month":"2026-11","monthly_limit_paise":50000}]}""")
+        assertEquals(1, out.size)
+        assertEquals("food", out[0].category)
+        assertEquals("2026-11", out[0].month)
+        assertEquals(50000L, out[0].limitPaise)
+    }
+
+    @Test
+    fun `missing rows envelope throws`() {
+        try {
+            parseMoneyBudgets("""{"ok":true}""")
+            fail("expected throw")
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    @Test
+    fun `preview parses fallback`() {
+        val p = parseMoneyBudgetDeletePreview("""{"ok":true,"id":"abc","category":"food","month":"2026-11","monthly_limit_paise":50000,"falls_back_to_month":"2026-10","falls_back_to_limit_paise":40000,"unbudgeted":false}""")
+        assertEquals("2026-10", p.fallsBackToMonth)
+        assertEquals(40000L, p.fallsBackToLimitPaise)
+    }
+
+    @Test
+    fun `preview rejects wrong-typed counts`() {
+        try {
+            parseMoneyBudgetDeletePreview("""{"ok":true,"category":"food","month":"2026-11","monthly_limit_paise":"50000","falls_back_to_limit_paise":0,"unbudgeted":false}""")
+            fail("expected throw")
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    @Test
+    fun `month shape check`() {
+        assertTrue(isValidBudgetMonth("2026-11"))
+        assertTrue(!isValidBudgetMonth("2026-13"))
+        assertTrue(!isValidBudgetMonth("26-11"))
+        assertTrue(!isValidBudgetMonth(""))
+    }
+
+    @Test
+    fun `corrupt budget row throws instead of rendering zero`() {
+        try {
+            parseMoneyBudgets("""{"ok":true,"rows":[{"id":"abc","category":"food","month":"2026-11"}]}""")
+            fail("expected throw")
+        } catch (_: RuntimeException) {
+        }
+    }
+}

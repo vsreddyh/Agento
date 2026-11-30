@@ -8,6 +8,13 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.19.0]
+- **Money budgets go full client (#632).** Manage budgets from the Money
+  screen: create per-category monthly limits, edit limits, delete with a
+  dry-run preview of what governs the month afterwards. This completes the
+  app Money section — transactions, accounts, categories and budgets are
+  all client-manageable.
+
 ## [9.18.0]
 - **Money categories go full client (#632).** Manage categories from the
   Money screen: create, rename everywhere, delete with a dry-run usage
