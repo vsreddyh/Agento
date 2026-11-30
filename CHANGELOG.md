@@ -8,6 +8,14 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.21.1]
+- **Hotfix attempt: release builds may open again.** 9.14.1+ closed on
+  launch with zero Kotlin source changes across the boundary (AGP 8→9, R8,
+  Compose 1.7→1.12 jump) — release-only shrinking is the prime suspect,
+  so it is off in this build. If the app still closes on launch, that
+  result itself narrows it (shrinking eliminated) — report it with a
+  logcat if you can (`adb logcat -d -v brief | grep -i -A 30 FATAL`).
+
 ## [9.21.0]
 - **Home landing (#632).** The app opens on a new Home destination:
   summary cards per area with links into each section, plus charts fully

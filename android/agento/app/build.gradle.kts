@@ -61,8 +61,22 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // 9.21.1 hotfix: 9.14.1+ release builds (AGP 9 + R8 + Compose
+            // 1.12 jump, zero Kotlin source changes) close on launch, while
+            // debug builds are fine — the shrinking step is the prime suspect.
+            // Shrinking stays OFF until the stripped entry is identified
+            // (needs a stack trace + mapping upload); the size cost of an
+            // unshrunk APK beats a dead app. This is deliberately blunt:
+            // code shrinking and resource shrinking go off together, so a
+            // fix here does NOT say which of the two mattered — the
+            // follow-up bisects minify vs shrinkResources first, and only
+            // then re-enables with the precise keep rule (which only helps
+            // if code-shrinking was the culprit).
+            isMinifyEnabled = false
+            isShrinkResources = false
+            // Inert while minification is off (R8 reads these files only
+            // when shrinking): kept so the follow-up re-enables shrinking
+            // without reconstructing the file list.
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
