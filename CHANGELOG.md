@@ -8,6 +8,14 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.15.2]
+- **Money goes HyperOS (#623).** Balances, totals and transaction rows are
+  Miuix cards and text, account rows press with the HyperOS sink effect,
+  and both top bars are Miuix (long account names now truncate in the
+  Miuix bar instead of ellipsizing mid-title). Same figures, same order,
+  same drill-in — new styling only. Verify totals and the older-rows
+  paging on device.
+
 ## [9.15.1]
 - **Settings go HyperOS (#623).** Settings hub rows are Miuix preference
   rows, all eight option menus are Miuix dropdown spinners, toggles are
