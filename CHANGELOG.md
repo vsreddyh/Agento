@@ -8,6 +8,18 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.15.4]
+- **Task Manager goes HyperOS (#623).** Both top bars, rows, swipe
+  backdrops, headers and the detail sheet are Miuix; the add/edit and
+  delete prompts are Miuix overlay dialogs (composed inside the scaffold
+  content, where the popup host lives). The sheet's Delete buttons stay
+  Material outlined-red — Miuix button tinting is unverified and the red
+  carries meaning; the two dialog Deletes take the primary style like
+  Save. Filter chips, text fields, pickers and the bottom-sheet container
+  stay as they were; the sort menu stays M3, anchor restyled. Same list,
+  same flows — verify swipe, bulk select, the sheet and both dialogs on
+  device.
+
 ## [9.15.3]
 - **Projects go HyperOS (#623).** Task cards, section headers and the swipe
   backdrop are Miuix, the add/edit and delete prompts are Miuix overlay
