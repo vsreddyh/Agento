@@ -19,8 +19,9 @@ see GitHub Releases for older notes.
   capture the trace with `adb logcat -d -v brief | grep -i -A 30 FATAL > stack.txt`,
   then retrace it with the uploaded mapping or the frames stay obfuscated —
   `java -cp r8.jar com.android.tools.r8.retrace.Retrace mapping.txt stack.txt`,
-  with r8.jar from the Gradle cache. Either way the next build turns code
-  shrinking back off.
+  with r8.jar from the Gradle cache. If it opens, the next build keeps code
+  shrinking and re-adds resource shrinking; if it does not, the next build
+  turns code shrinking back off.
 
 ## [9.21.1]
 - **Hotfix attempt: release builds may open again.** 9.14.1+ closed on
