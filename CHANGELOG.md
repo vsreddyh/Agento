@@ -11,12 +11,13 @@ see GitHub Releases for older notes.
 ## [9.21.2]
 - **Size back: code shrinking returns.** 9.21.1 turned shrinking off and the
   app opens again, which pinned the launch crash on shrinking — but not on
-  which half of it. This build brings R8 code shrinking (and obfuscation)
-  back on its own, resource shrinking still off: that is the knob that
-  costs the APK its size, 59 MB unshrunk vs 5.8 MB shrunk. If it still
-  closes on launch, code shrinking was the culprit — the uploaded mapping
-  plus `adb logcat -d -v brief | grep -i -A 30 FATAL` names the stripped
-  class, and the next build turns it back off.
+  which half of it. This build turns R8 code shrinking (and obfuscation) back
+  on alone, resource shrinking still off. Code shrinking is the half expected
+  to carry most of the 5.8 MB → 59 MB jump that turning both off produced, so
+  expect well below 59 MB and above 5.8 MB, since unused resources stay
+  packaged. If it still closes on launch, code shrinking was the culprit —
+  the uploaded mapping plus `adb logcat -d -v brief | grep -i -A 30 FATAL`
+  names the stripped class, and the next build turns it back off.
 
 ## [9.21.1]
 - **Hotfix attempt: release builds may open again.** 9.14.1+ closed on

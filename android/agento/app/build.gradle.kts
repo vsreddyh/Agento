@@ -64,14 +64,18 @@ android {
             // 9.21.2 bisect step 1. 9.21.1 (shrinking fully off) opened
             // again, so shrinking is the crash trigger — but that hotfix
             // turned code shrinking and resource shrinking off together, so
-            // it never said which one. Code shrinking is the knob that costs
-            // the APK its size (unshrunk the 5.8 MB build became 59 MB:
-            // R8 was tree-shaking most of Compose/Miuix, plus ~24 MB of
-            // unused material-icons-extended), so it comes back ALONE here —
-            // resource shrinking stays off until its own build is proven.
-            // If 9.21.2 still closes on launch, code shrinking was the
-            // culprit: mapping.txt is uploaded for the retrace, and 9.21.3
-            // turns it back off while the app is alive again.
+            // it never said which one, and the 5.8 MB -> 59 MB jump is the
+            // price of BOTH being off, not of either one alone. Code
+            // shrinking returns here ALONE: it is the half expected to carry
+            // most of that size (every dependency class ships unshrunk, and
+            // material-icons-extended is ~24 MB of dex for 24 used icons),
+            // while resource shrinking stays off until its own build is
+            // proven. The 9.21.2 artifact size is the measurement that splits
+            // the two, and it will sit above 5.8 MB — unused resources stay
+            // packaged while resource shrinking is off. If 9.21.2 still
+            // closes on launch, code shrinking was the culprit: mapping.txt
+            // is uploaded for the retrace, and 9.21.3 turns it back off while
+            // the app is alive again.
             isMinifyEnabled = true
             isShrinkResources = false
             proguardFiles(

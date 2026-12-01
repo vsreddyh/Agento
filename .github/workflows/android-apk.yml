@@ -216,10 +216,12 @@ jobs:
           path: android/agento/app/build/outputs/apk/release/*.apk
 
       # R8 mapping for release diagnostics (#642 review): de-obfuscates the
-      # startup-crash stack trace this shrinking bisect depends on. Emitted
-      # whenever code shrinking is on (9.21.2 is the first build that
-      # produces one); `warn` keeps a build that ships without it — shrinking
-      # off — from failing here. Main-only like the APK it describes.
+      # startup-crash stack trace this shrinking bisect depends on. Every
+      # minified build has written one to build/outputs/mapping/release/;
+      # #642 added this upload, so 9.21.2 is the first mapping artifact the
+      # workflow publishes (9.21.1 emitted none — shrinking was off). `warn`
+      # keeps a build that ships without one from failing here. Main-only
+      # like the APK it describes.
       - name: Upload R8 mapping
         if: github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
