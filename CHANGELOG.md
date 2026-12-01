@@ -11,8 +11,9 @@ see GitHub Releases for older notes.
 ## [9.21.3]
 - **Back to a build that opens: shrinking off again.** 9.21.2 turned code
   shrinking back on alone and still closes on launch, so the bisect is
-  decided — code shrinking (R8 tree-shaking/obfuscation) is the culprit,
-  resource shrinking was innocent. Both stay off here, so the APK returns to
+  decided — code shrinking (R8 tree-shaking/obfuscation) alone reproduces
+  it; resource shrinking was not needed to reproduce (and it is inert with
+  minify off, so that half was never tested on its own). Both stay off here, so the APK returns to
   ~59 MB until the stripped class is pinned with a keep rule. To name it:
   install 9.21.2 once, capture `adb logcat -d -v brief | grep -i -A 30 FATAL >
   stack.txt` at the crash, and retrace with the published 9.21.2 mapping —

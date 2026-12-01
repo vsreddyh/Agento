@@ -62,8 +62,10 @@ android {
     buildTypes {
         release {
             // 9.21.3 bisect result. 9.21.2 (minify back on alone) still
-            // closes on launch, so code shrinking is the culprit and
-            // resource shrinking was innocent. Shrinking goes fully OFF
+            // closes on launch, so code shrinking alone reproduces the
+            // crash — resource shrinking was not needed to reproduce it
+            // (and shrinkResources is inert with minify off, so that half
+            // was never tested on its own). Shrinking goes fully OFF
             // again so the app opens — the size cost returns (~59 MB)
             // until the stripped class is identified from the 9.21.2
             // mapping + a logcat and pinned with a keep rule.
