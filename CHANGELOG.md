@@ -15,9 +15,12 @@ see GitHub Releases for older notes.
   on alone, resource shrinking still off. Code shrinking is the half expected
   to carry most of the 5.8 MB → 59 MB jump that turning both off produced, so
   expect well below 59 MB and above 5.8 MB, since unused resources stay
-  packaged. If it still closes on launch, code shrinking was the culprit —
-  the uploaded mapping plus `adb logcat -d -v brief | grep -i -A 30 FATAL`
-  names the stripped class, and the next build turns it back off.
+  packaged. If it still closes on launch, code shrinking was the culprit:
+  capture the trace with `adb logcat -d -v brief | grep -i -A 30 FATAL > stack.txt`,
+  then retrace it with the uploaded mapping or the frames stay obfuscated —
+  `java -cp r8.jar com.android.tools.r8.retrace.Retrace mapping.txt stack.txt`,
+  with r8.jar from the Gradle cache. Either way the next build turns code
+  shrinking back off.
 
 ## [9.21.1]
 - **Hotfix attempt: release builds may open again.** 9.14.1+ closed on
