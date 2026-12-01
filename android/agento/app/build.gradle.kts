@@ -61,23 +61,19 @@ android {
 
     buildTypes {
         release {
-            // 9.21.2 bisect step 1. 9.21.1 (shrinking fully off) opened
-            // again, so shrinking is the crash trigger — but that hotfix
-            // turned code shrinking and resource shrinking off together, so
-            // it never said which one, and the 5.8 MB -> 59 MB jump is the
-            // price of BOTH being off, not of either one alone. Code
-            // shrinking returns here ALONE: it is the half expected to carry
-            // most of that size (every dependency class ships unshrunk, and
-            // material-icons-extended is ~24 MB of dex for 24 used icons),
-            // while resource shrinking stays off until its own build is
-            // proven. The 9.21.2 artifact size is the measurement that splits
-            // the two, and it will sit above 5.8 MB — unused resources stay
-            // packaged while resource shrinking is off. If 9.21.2 still
-            // closes on launch, code shrinking was the culprit: mapping.txt
-            // is uploaded for the retrace, and 9.21.3 turns it back off while
-            // the app is alive again.
-            isMinifyEnabled = true
+            // 9.21.3 bisect result. 9.21.2 (minify back on alone) still
+            // closes on launch, so code shrinking alone reproduces the
+            // crash — resource shrinking was not needed to reproduce it
+            // (and shrinkResources is inert with minify off, so that half
+            // was never tested on its own). Shrinking goes fully OFF
+            // again so the app opens — the size cost returns (~59 MB)
+            // until the stripped class is identified from the 9.21.2
+            // mapping + a logcat and pinned with a keep rule.
+            isMinifyEnabled = false
             isShrinkResources = false
+            // Inert while minification is off (R8 reads these files only
+            // when shrinking): kept so the keep-rule follow-up re-enables
+            // shrinking without reconstructing the file list.
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

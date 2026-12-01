@@ -8,6 +8,19 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.21.3]
+- **Back to a build that opens: shrinking off again.** 9.21.2 turned code
+  shrinking back on alone and still closes on launch, so the bisect is
+  decided — code shrinking (R8 tree-shaking/obfuscation) alone reproduces
+  it; resource shrinking was not needed to reproduce (and it is inert with
+  minify off, so that half was never tested on its own). Both stay off here, so the APK returns to
+  ~59 MB until the stripped class is pinned with a keep rule. To name it:
+  install 9.21.2 once, capture `adb logcat -d -v brief | grep -i -A 30 FATAL >
+  stack.txt` at the crash, and retrace with the published 9.21.2 mapping —
+  `java -cp r8.jar com.android.tools.r8.retrace.Retrace mapping.txt
+  stack.txt` (r8.jar from the Gradle cache). The keep-rule fix is the
+  follow-up, not this build.
+
 ## [9.21.2]
 - **Size back: code shrinking returns.** 9.21.1 turned shrinking off and the
   app opens again, which pinned the launch crash on shrinking — but not on
