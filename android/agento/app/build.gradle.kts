@@ -61,22 +61,23 @@ android {
 
     buildTypes {
         release {
-            // 9.21.1 hotfix: 9.14.1+ release builds (AGP 9 + R8 + Compose
-            // 1.12 jump, zero Kotlin source changes) close on launch, while
-            // debug builds are fine — the shrinking step is the prime suspect.
-            // Shrinking stays OFF until the stripped entry is identified
-            // (needs a stack trace + mapping upload); the size cost of an
-            // unshrunk APK beats a dead app. This is deliberately blunt:
-            // code shrinking and resource shrinking go off together, so a
-            // fix here does NOT say which of the two mattered — the
-            // follow-up bisects minify vs shrinkResources first, and only
-            // then re-enables with the precise keep rule (which only helps
-            // if code-shrinking was the culprit).
-            isMinifyEnabled = false
+            // 9.21.2 bisect step 1. 9.21.1 (shrinking fully off) opened
+            // again, so shrinking is the crash trigger — but that hotfix
+            // turned code shrinking and resource shrinking off together, so
+            // it never said which one, and the 5.8 MB -> 59 MB jump is the
+            // price of BOTH being off, not of either one alone. Code
+            // shrinking returns here ALONE: it is the half expected to carry
+            // most of that size (every dependency class ships unshrunk, and
+            // material-icons-extended is ~24 MB of dex for 24 used icons),
+            // while resource shrinking stays off until its own build is
+            // proven. The 9.21.2 artifact size is the measurement that splits
+            // the two, and it will sit above 5.8 MB — unused resources stay
+            // packaged while resource shrinking is off. If 9.21.2 still
+            // closes on launch, code shrinking was the culprit: mapping.txt
+            // is uploaded for the retrace, and 9.21.3 turns it back off while
+            // the app is alive again.
+            isMinifyEnabled = true
             isShrinkResources = false
-            // Inert while minification is off (R8 reads these files only
-            // when shrinking): kept so the follow-up re-enables shrinking
-            // without reconstructing the file list.
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
