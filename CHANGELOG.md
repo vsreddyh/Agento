@@ -8,6 +8,18 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.21.4]
+- **Core fix: the stripped Room constructor is kept.** Device logcat on
+  9.21.0 names the launch crash: R8 strips the no-arg constructor of the
+  generated `WorkDatabase_Impl`, which WorkManager builds reflectively
+  during startup init — before `Application.onCreate`, so the app dies
+  before our code runs (`NoSuchMethodException
+  androidx.work.impl.WorkDatabase_Impl.<init>` via
+  `WorkManagerInitializer`). `proguard-rules.pro` now keeps `<init>()` on
+  every `RoomDatabase`; full shrinking (code + resources) is back behind
+  that rule, so the APK should return to ~6 MB. Verify on device: install,
+  launch, confirm it opens.
+
 ## [9.21.3]
 - **Back to a build that opens: shrinking off again.** 9.21.2 turned code
   shrinking back on alone and still closes on launch, so the bisect is
