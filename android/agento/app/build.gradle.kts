@@ -61,19 +61,19 @@ android {
 
     buildTypes {
         release {
-            // 9.21.3 bisect result. 9.21.2 (minify back on alone) still
-            // closes on launch, so code shrinking alone reproduces the
-            // crash — resource shrinking was not needed to reproduce it
-            // (and shrinkResources is inert with minify off, so that half
-            // was never tested on its own). Shrinking goes fully OFF
-            // again so the app opens — the size cost returns (~59 MB)
-            // until the stripped class is identified from the 9.21.2
-            // mapping + a logcat and pinned with a keep rule.
-            isMinifyEnabled = false
-            isShrinkResources = false
-            // Inert while minification is off (R8 reads these files only
-            // when shrinking): kept so the keep-rule follow-up re-enables
-            // shrinking without reconstructing the file list.
+            // 9.21.4 core fix. The 9.21.0 device logcat names the crash:
+            // NoSuchMethodException androidx.work.impl.WorkDatabase_Impl.<init>
+            // via WorkManagerInitializer in androidx.startup init — R8 code
+            // shrinking strips the generated impl's no-arg constructor,
+            // which Room instantiates reflectively. proguard-rules.pro now
+            // keeps <init>() on every RoomDatabase, so full shrinking
+            // (code + resources, the 9.21.0 shape) returns behind the rule.
+            // Resource shrinking is excluded as a contributor by mechanism,
+            // not by test: it strips res/ files and cannot remove a
+            // constructor — only code shrinking can produce this trace. If
+            // 9.21.4 still closes, the trace (not the config) says what next.
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",

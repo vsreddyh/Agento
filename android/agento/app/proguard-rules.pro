@@ -25,6 +25,15 @@
 -keep class * extends androidx.work.Worker { <init>(android.content.Context, androidx.work.WorkerParameters); }
 -keep class * extends androidx.work.ListenableWorker { <init>(android.content.Context, androidx.work.WorkerParameters); }
 -dontwarn androidx.work.**
+# Room database impls — 9.21.4 core fix. 9.21.0 logcat on device:
+# NoSuchMethodException androidx.work.impl.WorkDatabase_Impl.<init> []
+# via WorkManagerInitializer during androidx.startup init (before
+# Application.onCreate — the app dies before our code runs). R8 strips the
+# generated impl's no-arg constructor; Room/WorkManager instantiate it
+# reflectively. Keep it for every RoomDatabase, present and future.
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
 
 # OkHttp
 -dontwarn okhttp3.**
