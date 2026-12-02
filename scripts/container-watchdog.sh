@@ -118,6 +118,30 @@ sibling_live() {
     return 1
 }
 
+# has_unverifiable_container <service> — a same-service container exists
+# that ownership verification rejects: another checkout's record, or an
+# unrecognizable one. Only consulted when compose_container_for found
+# nothing verifiable; recreating then could rm -f a foreign container or
+# up -d into a taken name, so the caller stands down with a log line
+# instead. Service labels are deliberately NOT project-scoped here: a
+# foreign checkout shares the default project name, which is exactly the
+# record this guards.
+has_unverifiable_container() {
+    local svc="$1" project candidate
+    project="$(basename "$(dirname "${COMPOSE:-$REPO/docker/docker-compose.yml}")")"
+    while IFS= read -r candidate; do
+        [[ -z "$candidate" ]] && continue
+        if ! container_is_ours "$candidate"; then
+            return 0
+        fi
+    done < <({
+        podman ps -a --filter "label=io.podman.compose.service=${svc}" --format '{{.Names}}' 2>/dev/null || true
+        podman ps -a --filter "label=com.docker.compose.service=${svc}" --format '{{.Names}}' 2>/dev/null || true
+        podman ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^${project}[_-]${svc}[_-]1$" || true
+    })
+    return 1
+}
+
 # check_service <service> — inspect one service, recreating when stale.
 # Prints nothing when healthy (cron captures stdout to the log; silence is
 # the healthy signal, matching sysmon.sh record).
@@ -125,10 +149,16 @@ check_service() {
     local svc="$1" name status running health streak
     name="$(compose_container_for "$svc")"
     if [[ -z "$name" ]]; then
-        # No record at all: a live sibling means the stack is up and this
-        # one is unexpectedly gone (recreate); no live siblings means the
-        # stack is down on purpose (leave alone).
+        # No verified record: a live sibling means the stack is up and this
+        # service is unexpectedly gone — unless a same-named record exists
+        # that is not verifiably ours (another checkout, or unrecognizable),
+        # in which case recreating could fight it (rm a foreign container,
+        # or up -d into a taken name).
         if sibling_live "$svc"; then
+            if has_unverifiable_container "$svc"; then
+                log "$svc: same-named record is not verifiably ours — leaving alone"
+                return 0
+            fi
             recreate "$svc" "" "no container while a sibling is still running"
             return $?
         fi

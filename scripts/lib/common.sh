@@ -170,16 +170,28 @@ health_of() {
 }
 
 # container_is_ours <name> — the record belongs to THIS checkout (#644).
-# Matches the compose working-dir label against this checkout's docker dir.
-# A record with no working-dir label at all (older runtimes) is accepted —
-# only a positive mismatch is refused, so missing metadata degrades to the
-# old behavior, never to blindness. Failing inspect (container vanishing
-# mid-check) reads as empty and is likewise accepted; the subsequent
-# inspect calls then fail closed the same way.
+# Two independent signals, either of which suffices:
+# - the compose working-dir label matches this checkout's docker dir, or
+# - (no working-dir label) a bind mount sourced under this checkout, which
+#   this repo's compose file always sets for both watched services.
+# Anything else (a positive mismatch, or neither signal) is refused: acting
+# on an unverifiable record could rm -f another checkout's container, while
+# skipping only delays a heal the next minute retries. Failing inspect
+# (container vanishing mid-check) reads as empty and is likewise refused;
+# the subsequent inspects fail closed the same way.
 container_is_ours() {
-    local dir
+    local dir src
     dir="$(podman inspect --format '{{with index .Config.Labels "com.docker.compose.project.working_dir"}}{{.}}{{end}}' "$1" 2>/dev/null || true)"
-    [[ -z "$dir" || "$dir" == "$REPO/docker" ]]
+    if [[ -n "$dir" ]]; then
+        if [[ "$dir" == "$REPO/docker" ]]; then
+            return 0
+        fi
+        return 1
+    fi
+    while IFS= read -r src; do
+        [[ "$src" == "$REPO" || "$src" == "$REPO/"* ]] && return 0
+    done < <(podman inspect --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$1" 2>/dev/null || true)
+    return 1
 }
 
 # Run podman-compose, transparently falling back to sudo when the current
