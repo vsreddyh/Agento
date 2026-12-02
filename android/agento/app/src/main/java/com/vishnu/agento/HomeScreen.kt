@@ -7,6 +7,7 @@ package com.vishnu.agento
  * surface). A stale section reads as stale (error card), never as empty.
  */
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import android.graphics.Path
 import androidx.compose.foundation.rememberScrollState
@@ -18,9 +19,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberColumnCartesianLayer
@@ -483,11 +487,39 @@ private fun SpendChart(values: List<Double>) {
             columnSeries { series(values) }
         }
     }
-    CartesianChartHost(
-        chart = rememberCartesianChart(rememberColumnCartesianLayer()),
-        modelProducer = producer,
-        modifier = Modifier.fillMaxWidth().height(160.dp),
-    )
+    ScrollHintChart {
+        CartesianChartHost(
+            chart = rememberCartesianChart(rememberColumnCartesianLayer()),
+            modelProducer = producer,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+/** #652: the column charts keep Vico's sideways-scrollable columns, so a
+ * glance shows only a slice of the window with nothing saying it scrolls.
+ * A trailing-edge fade over the card surface says more bars sit
+ * off-screen. Column counts are fixed (30 spend days, 7 completion days)
+ * and always overflow the ~6 visible columns, so the hint is structural,
+ * not conditional — and the overlay takes no input, so swipes still reach
+ * the chart. Fades to the Miuix card container, matching HomeCard. */
+@Composable
+private fun ScrollHintChart(height: Dp = 160.dp, content: @Composable BoxScope.() -> Unit) {
+    Box(modifier = Modifier.fillMaxWidth().height(height)) {
+        content()
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .fillMaxHeight()
+                .width(28.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        0f to Color.Transparent,
+                        1f to MiuixTheme.colorScheme.surfaceContainer,
+                    ),
+                ),
+        )
+    }
 }
 
 /** Weight trend over the 30-day window: one line series per contiguous
@@ -574,9 +606,11 @@ private fun CompletionsChart(values: List<Double>) {
             columnSeries { series(values) }
         }
     }
-    CartesianChartHost(
-        chart = rememberCartesianChart(rememberColumnCartesianLayer()),
-        modelProducer = producer,
-        modifier = Modifier.fillMaxWidth().height(120.dp),
-    )
+    ScrollHintChart(height = 120.dp) {
+        CartesianChartHost(
+            chart = rememberCartesianChart(rememberColumnCartesianLayer()),
+            modelProducer = producer,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
 }
