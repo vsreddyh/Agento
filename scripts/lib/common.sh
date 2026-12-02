@@ -113,6 +113,21 @@ load_root_env_fill() {
     _env_file_apply fill "$@"
 }
 
+# podman_or_sudo — podman against the single store this checkout's stack
+# lives in. Plain `podman` when the user socket answers, `sudo podman`
+# when only the system socket does (fresh installs without a user socket —
+# the same fallback `podman_compose()` below uses for `up -d`). Discovery
+# (ps/inspect/exec) and mutation (rm/up) must agree on the store: a bare
+# `podman` discovery that sees nothing while a sudo `up -d` could have
+# healed is a silent blind spot, and vice versa.
+podman_or_sudo() {
+    if podman info &>/dev/null 2>&1; then
+        podman "$@"
+    else
+        sudo podman "$@"
+    fi
+}
+
 # compose_container_for <service> — the container name for a compose
 # service, scoped to this checkout (#644). Label filters first (both the
 # podman- and docker-compose spellings); the project-prefixed
@@ -133,7 +148,7 @@ compose_container_for() {
                 printf '%s' "$candidate"
                 return 0
             fi
-        done < <(podman ps -a --filter "label=${domain}.service=${svc}" --filter "label=${domain}.project=${project}" --format '{{.Names}}' 2>/dev/null || true)
+        done < <(podman_or_sudo ps -a --filter "label=${domain}.service=${svc}" --filter "label=${domain}.project=${project}" --format '{{.Names}}' 2>/dev/null || true)
     done
     while IFS= read -r candidate; do
         [[ -z "$candidate" ]] && continue
@@ -141,14 +156,14 @@ compose_container_for() {
             printf '%s' "$candidate"
             return 0
         fi
-    done < <(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^${project}[_-]${svc}[_-]1$" || true)
+    done < <(podman_or_sudo ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^${project}[_-]${svc}[_-]1$" || true)
     return 0
 }
 
 # inspect_field <container> <go-template> — podman inspect, blank on failure
 # (a container that vanishes mid-check reads as empty, never fatal).
 inspect_field() {
-    podman inspect --format "$2" "$1" 2>/dev/null || true
+    podman_or_sudo inspect --format "$2" "$1" 2>/dev/null || true
 }
 
 # health_of <container> — "<status> <streak>", trying the podman-5
@@ -178,10 +193,14 @@ health_of() {
 # on an unverifiable record could rm -f another checkout's container, while
 # skipping only delays a heal the next minute retries. Failing inspect
 # (container vanishing mid-check) reads as empty and is likewise refused;
-# the subsequent inspects fail closed the same way.
+# the subsequent inspects fail closed the same way. Discovery and mutation
+# agree on the store because every podman invocation goes through
+# podman_or_sudo() above — a bare-`podman` discovery that sees nothing while
+# a sudo `up -d` could have healed would be a silent blind spot, and vice
+# versa.
 container_is_ours() {
     local dir src
-    dir="$(podman inspect --format '{{with index .Config.Labels "com.docker.compose.project.working_dir"}}{{.}}{{end}}' "$1" 2>/dev/null || true)"
+    dir="$(podman_or_sudo inspect --format '{{with index .Config.Labels "com.docker.compose.project.working_dir"}}{{.}}{{end}}' "$1" 2>/dev/null || true)"
     if [[ -n "$dir" ]]; then
         if [[ "$dir" == "$REPO/docker" ]]; then
             return 0
@@ -190,7 +209,7 @@ container_is_ours() {
     fi
     while IFS= read -r src; do
         [[ "$src" == "$REPO" || "$src" == "$REPO/"* ]] && return 0
-    done < <(podman inspect --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$1" 2>/dev/null || true)
+    done < <(podman_or_sudo inspect --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$1" 2>/dev/null || true)
     return 1
 }
 

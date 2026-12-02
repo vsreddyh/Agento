@@ -87,7 +87,7 @@ recreate() {
     local svc="$1" name="$2" reason="$3"
     if [[ -n "$name" ]]; then
         log "$svc ($name): $reason — recreating"
-        podman rm -f "$name" >/dev/null 2>&1 || true
+        podman_or_sudo rm -f "$name" >/dev/null 2>&1 || true
     else
         log "$svc: $reason — recreating"
     fi
@@ -161,9 +161,9 @@ has_unverifiable_container() {
             return 0
         fi
     done < <({
-        podman ps -a --filter "label=io.podman.compose.service=${svc}" --format '{{.Names}}' 2>/dev/null || true
-        podman ps -a --filter "label=com.docker.compose.service=${svc}" --format '{{.Names}}' 2>/dev/null || true
-        podman ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^${project}[_-]${svc}[_-]1$" || true
+        podman_or_sudo ps -a --filter "label=io.podman.compose.service=${svc}" --format '{{.Names}}' 2>/dev/null || true
+        podman_or_sudo ps -a --filter "label=com.docker.compose.service=${svc}" --format '{{.Names}}' 2>/dev/null || true
+        podman_or_sudo ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^${project}[_-]${svc}[_-]1$" || true
     })
     return 1
 }
@@ -212,7 +212,7 @@ check_service() {
             # `podman rm -f` destroys all three.
             detail="$(inspect_field "$name" 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}')"
             log "$svc ($name): last words before recreate:"
-            podman logs --tail 30 "$name" 2>/dev/null | head -c 4000 >>"$LOG_FILE" 2>&1 || true
+            podman_or_sudo logs --tail 30 "$name" 2>/dev/null | head -c 4000 >>"$LOG_FILE" 2>&1 || true
             recreate "$svc" "$name" "not running (status $status${detail:+, $detail})"
             return $?
         fi
@@ -238,9 +238,9 @@ check_service() {
     # container to heal nothing. Probe twice a few seconds apart
     # (EXEC_RETRY_DELAY, default 5): the signature fails both instantly,
     # while one success means alive.
-    if ! podman exec "$name" true >/dev/null 2>&1; then
+    if ! podman_or_sudo exec "$name" true >/dev/null 2>&1; then
         sleep "${EXEC_RETRY_DELAY:-5}"
-        if ! podman exec "$name" true >/dev/null 2>&1; then
+        if ! podman_or_sudo exec "$name" true >/dev/null 2>&1; then
             recreate "$svc" "$name" "record says running but exec fails twice (process gone)"
             return $?
         fi
