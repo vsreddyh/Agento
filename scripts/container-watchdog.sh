@@ -13,8 +13,10 @@ set -euo pipefail
 # `check` (every minute via cron) inspects the two long-running services
 # (health-api, proxy — the one-shot retention job is excluded: Exited 0 is
 # its healthy state) and force-recreates a service whose record is stale:
-#   - Running=true but `podman exec` fails (process gone, record says
-#     running — the exact #644 signature), or
+#   - Running=true but `podman exec` refuses twice a few seconds apart
+#     (process gone, record says running — the exact #644 signature; a
+#     single refusal can be a transient socket hiccup, so one probe never
+#     recreates), or
 #   - health not "healthy" with a failing streak past UNHEALTHY_STREAK
 #     (covers "unhealthy", where retries are already exhausted, and a
 #     "starting" container stuck failing), or
@@ -23,12 +25,18 @@ set -euo pipefail
 #     `hermes.sh stop`/`clean` remove everything, which reads as
 #     intentionally down and is left alone).
 #
+# Both services are expected to be always up: stopping one alone for
+# maintenance is recreated within a minute by design — take the whole stack
+# down with `hermes.sh stop` instead.
+#
 # Recreate is `podman rm -f` + `podman-compose up -d <service>`: `up -d`
 # alone considers a stale-"running" record fine (config unchanged) and is a
 # no-op, so the record has to go first.
 #
 # `install` / `remove` manage the every-minute crontab entry (mirroring
-# sysmon.sh). Wired into `hermes.sh init` / `clean`, like the sysmon sampler.
+# sysmon.sh). Wired into `hermes.sh init` / `clean`, like the sysmon sampler —
+# `start`/`restart` do not install it, so existing hosts need an `init` (or a
+# direct `container-watchdog.sh install`) before the watchdog is live.
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 COMPOSE="$REPO/docker/docker-compose.yml"
@@ -56,21 +64,11 @@ log() {
     echo "$(date '+%F %T') container-watchdog: $*" >>"$LOG_FILE"
 }
 
-# container_for <service> — the container name compose gave this service,
-# resolved by compose label (not by a baked-in `docker_` prefix, which is
-# just the compose-dir default). Empty when no such container exists.
+# container_for <service> — project-scoped compose lookup (see
+# compose_container_for in lib/common.sh): never another checkout's
+# same-named service.
 container_for() {
-    local svc="$1" name=""
-    name="$(podman ps -a --filter "label=io.podman.compose.service=$svc" --format '{{.Names}}' 2>/dev/null | head -1 || true)"
-    if [[ -z "$name" ]]; then
-        name="$(podman ps -a --filter "label=com.docker.compose.service=$svc" --format '{{.Names}}' 2>/dev/null | head -1 || true)"
-    fi
-    if [[ -z "$name" ]]; then
-        # Last resort for runtimes that carry neither label: the compose
-        # `<project>_<service>_1` / `<project>-<service>-1` spellings.
-        name="$(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -E "[_-]${svc}[_-]1$" | head -1 || true)"
-    fi
-    printf '%s' "$name"
+    compose_container_for "$1"
 }
 
 # inspect_field <container> <go-template> — podman inspect, blank on failure
@@ -149,9 +147,18 @@ check_service() {
     # Running per the record: prove the process is really there. A refused
     # exec on a "running" container is the #644 signature — conmon died with
     # the process and podman never noticed.
+    # A refused exec is the liveness proof against a "running" record —
+    # but one refusal can be a transient socket hiccup, and recreating on
+    # it churns a healthy container to heal nothing. Probe twice a few
+    # seconds apart (EXEC_RETRY_DELAY, default 5): the #644 signature —
+    # conmon dead with the process — fails both instantly, while one
+    # success means alive.
     if ! podman exec "$name" true >/dev/null 2>&1; then
-        recreate "$svc" "$name" "record says running but exec fails (process gone)"
-        return $?
+        sleep "${EXEC_RETRY_DELAY:-5}"
+        if ! podman exec "$name" true >/dev/null 2>&1; then
+            recreate "$svc" "$name" "record says running but exec fails twice (process gone)"
+            return $?
+        fi
     fi
 
     read -r health streak < <(health_of "$name"; echo)

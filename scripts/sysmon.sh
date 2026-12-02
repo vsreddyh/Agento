@@ -91,10 +91,10 @@ CONTAINER_SERVICES="health-api proxy"
 
 container_state() {
     local svc="$1" name
-    name="$(podman ps -a --filter "label=io.podman.compose.service=$svc" --format '{{.Names}}' 2>/dev/null | head -1)"
-    if [[ -z "$name" ]]; then
-        name="$(podman ps -a --filter "label=com.docker.compose.service=$svc" --format '{{.Names}}' 2>/dev/null | head -1)"
-    fi
+    # Shared project-scoped resolver (lib/common.sh); `|| true` so a dead
+    # socket degrades to "missing" instead of aborting the sample under
+    # `set -o pipefail`.
+    name="$(compose_container_for "$svc" || true)"
     if [[ -z "$name" ]]; then
         printf '0 missing -1\n'
         return 0

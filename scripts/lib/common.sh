@@ -113,6 +113,28 @@ load_root_env_fill() {
     _env_file_apply fill "$@"
 }
 
+# compose_container_for <service> — the container name for a compose
+# service, scoped to this checkout's compose project (#644). Label filters
+# first (both the podman- and docker-compose spellings); the
+# project-prefixed `<project>_<service>_1` / `<project>-<service>-1` name as
+# a last resort. Never matches another checkout's same-named service on the
+# same host. Empty when no such container exists. Every podman call carries
+# `|| true`, so a dead socket degrades to "missing" instead of aborting the
+# caller under `set -e` (and `pipefail` where set).
+compose_container_for() {
+    local svc="$1" project name domain
+    project="$(basename "$(dirname "${COMPOSE:-$REPO/docker/docker-compose.yml}")")"
+    for domain in io.podman.compose com.docker.compose; do
+        name="$(podman ps -a --filter "label=${domain}.service=${svc}" --filter "label=${domain}.project=${project}" --format '{{.Names}}' 2>/dev/null | head -1 || true)"
+        if [[ -n "$name" ]]; then
+            printf '%s' "$name"
+            return 0
+        fi
+    done
+    name="$(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^${project}[_-]${svc}[_-]1$" | head -1 || true)"
+    printf '%s' "$name"
+}
+
 # Run podman-compose, transparently falling back to sudo when the current
 # session has no user podman socket (fresh install / first run).
 #

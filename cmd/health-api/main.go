@@ -159,8 +159,10 @@ func main() {
 		log.Printf("received signal %s — draining in-flight requests", sig)
 		cancel()
 		sig = <-sigCh
+		// 143 is the 128+SIGTERM convention: killed by signal, not a crash
+		// (exit 1 is an error). The thing #644 is trying to distinguish.
 		log.Printf("received second signal %s — exiting immediately", sig)
-		os.Exit(1)
+		os.Exit(143)
 	}()
 	log.Print("health-api listening on :8000")
 	if err := serve(ctx, srv, shutdownTimeout); err != nil {
@@ -168,10 +170,11 @@ func main() {
 	}
 }
 
-// shutdownTimeout bounds the drain on SIGTERM/SIGINT (#644): well inside
-// podman's 10s stop grace, so SIGKILL never preempts the drain — and the
-// "shutdown complete" line below always lands in the container output
-// instead of the exit going unexplained.
+// shutdownTimeout bounds the drain on SIGTERM/SIGINT (#644): inside the
+// default 10s stop grace (host-configurable — a shorter grace SIGKILLs past
+// this), so the "shutdown complete" line below normally lands in the
+// container output instead of the exit going unexplained. The forced
+// (second-signal) and failed-drain paths log their own reason instead.
 const shutdownTimeout = 5 * time.Second
 
 // newServer builds the production listener. Split from main so the signal
