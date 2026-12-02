@@ -8,6 +8,7 @@ package com.vishnu.agento
  */
 
 import androidx.compose.foundation.layout.*
+import android.graphics.Path
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -17,6 +18,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -520,13 +522,24 @@ private fun WeightChart(
                 lineProvider = LineCartesianLayer.LineProvider.series(
                     LineCartesianLayer.rememberLine(
                         fill = LineCartesianLayer.LineFill.single(
-                            Fill(MaterialTheme.colorScheme.primary),
+                            Fill(MaterialTheme.colorScheme.primary.toArgb()),
                         ),
                         pointProvider = LineCartesianLayer.PointProvider.single(
                             LineCartesianLayer.Point(
                                 rememberShapeComponent(
-                                    Fill(MaterialTheme.colorScheme.primary),
-                                    Shape.Pill,
+                                    Fill(MaterialTheme.colorScheme.primary.toArgb()),
+                                    // 2.5.2 core ships no oval (only
+                                    // Shape.Rectangle), so the dot is a
+                                    // stroked-bounds oval drawn by hand.
+                                    Shape { _, path, left, top, right, bottom ->
+                                        path.addOval(
+                                            left,
+                                            top,
+                                            right,
+                                            bottom,
+                                            Path.Direction.CW,
+                                        )
+                                    },
                                 ),
                             ),
                         ),
