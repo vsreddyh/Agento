@@ -8,6 +8,18 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.21.5]
+- **Task Manager: rapid triage no longer resurrects rows.** Completing a task
+  starts a silent refetch, and a second action (complete, skip, delete, reopen
+  or edit) taken while it was still in flight could be undone when that page
+  landed: the page had been read before the second action reached the server,
+  so it still listed the row — and once the row's exit animation had finished
+  there was nothing left on screen to carry. It flickered back onto the list,
+  then left again. The list now stamps every mutation as its response lands and
+  discards a page that went out before one landed, refetching instead; rows
+  whose request is still in flight keep their local version, so a page read
+  mid-mutation cannot undo that either.
+
 ## [9.21.4]
 - **Core fix: the stripped Room constructor is kept.** Device logcat on
   9.21.0 names the launch crash: R8 strips the no-arg constructor of the

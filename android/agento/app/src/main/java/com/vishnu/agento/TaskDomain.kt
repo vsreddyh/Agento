@@ -20,6 +20,21 @@ internal enum class ServerTaskFilter(val state: String, val title: String) {
     All("all", "All"),
 }
 
+/**
+ * Whether [row] belongs in this filter's list (#635).
+ *
+ * Used to keep an in-flight mutation from being merged into a view it does
+ * not belong to: the rows on screen are only a safe source for the filter
+ * they were fetched for, so an edit started on Done must not insert its
+ * completed row into Open when the user switches filters before the response
+ * lands. All lists both states.
+ */
+internal fun ServerTaskFilter.lists(row: ServerTask): Boolean = when (this) {
+    ServerTaskFilter.Open -> row.isOpen()
+    ServerTaskFilter.Done -> !row.isOpen()
+    ServerTaskFilter.All -> true
+}
+
 /** Client-side sort for the task list (server returns one state at a time,
  * unsorted). Due puts undated tasks last; Created is newest first. */
 internal enum class ServerTaskSort(val title: String) {
