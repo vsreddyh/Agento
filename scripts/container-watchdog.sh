@@ -130,7 +130,10 @@ check_service() {
 
     status="$(inspect_field "$name" '{{.State.Status}}')"
     case "$status" in
-        restarting|paused) return 0 ;; # policy working / operator hold
+        # The orchestrator's own transitional states (restart/recreate/down
+        # in flight) and an operator hold: recreating here would fight
+        # compose/hermes mid-operation instead of healing anything.
+        restarting|paused|created|removing) return 0 ;;
     esac
 
     running="$(inspect_field "$name" '{{.State.Running}}')"
@@ -140,7 +143,14 @@ check_service() {
         # anomaly. No live siblings means the whole stack is down on
         # purpose — hands off as well.
         if sibling_live "$svc"; then
-            recreate "$svc" "$name" "not running (status $status)"
+            # Preserve the triage signal before the record goes away (#644):
+            # exit code + OOM flag + daemon error distinguish a crash from
+            # a silent death, and a bounded log tail keeps the last words —
+            # `podman rm -f` destroys all three.
+            detail="$(inspect_field "$name" 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}')"
+            log "$svc ($name): last words before recreate:"
+            podman logs --tail 30 "$name" 2>/dev/null | head -c 4000 >>"$LOG_FILE" 2>&1 || true
+            recreate "$svc" "$name" "not running (status $status${detail:+, $detail})"
             return $?
         fi
         return 0
