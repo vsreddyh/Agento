@@ -155,10 +155,10 @@ internal fun HealthScreen(
                 val syncFailure = syncFailureOf(sync.lastResult)
                 if (syncFailure.isNotEmpty()) {
                     // Failures ride ErrorCard like Settings (prefix stripped,
-                    // headline + next-step + Details) — except provider-side
-                    // ones, which never reached the server and would
-                    // otherwise headline as a server problem via the
-                    // "unavailable" arm. Those name Health Connect directly.
+                    // headline + next-step + Details). "Health Connect"-named
+                    // ones never reached the server, so they render as plain
+                    // text instead of headlining as a server problem; every
+                    // other failure cards under friendlyError's own headline.
                     if (isHealthConnectFailure(syncFailure)) {
                         MiuixText(
                             syncFailure,
@@ -397,8 +397,9 @@ private fun formatHealthDay(day: String): String =
  * same failure (see [sameIncident]) with its own Retry, a second identical
  * card here would double-report it with no way to act — so it is suppressed.
  * A different incident stays visible with its own Details. Provider-side
- * failures never reach a card either way (they render as plain Health
- * Connect text).
+ * failures card under their own headline (permission, generic), never the
+ * server one — "Health Connect"*-prefixed ones render as plain text instead
+ * — so they are never suppressed or cleared as the summary's incident.
  */
 internal fun showNestedSyncCard(syncFailure: String, summaryError: String): Boolean =
     syncFailure.isNotEmpty() && !sameIncident(syncFailure, summaryError)

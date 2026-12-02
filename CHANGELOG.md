@@ -15,7 +15,7 @@ see GitHub Releases for older notes.
   While the summary card reports that same incident, the nested copy is now
   suppressed (a different incident stays visible — its Details prescribe a
   different fix), and the card that remains carries a Retry that re-runs the
-  sync. A successful reload also clears the recorded failure for the
+  sync while idle (same gate as Sync now). A successful reload also clears the recorded failure for the
   incident that just recovered, so it no longer goes stale next to fresh
   cards; anything else — a sync-only failure, a different incident,
   provider-side text — stays until the next sync overwrites it.

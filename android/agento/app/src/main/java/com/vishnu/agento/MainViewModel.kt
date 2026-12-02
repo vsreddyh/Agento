@@ -158,13 +158,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 /**
  * The sync failure without the view-model stamp (#643): "" when the result
  * is not a failure at all ("syncing…", "OK …", blank, or a bare stamp with
- * no message). Both stamp shapes ("FAILED — " from syncNow/onSyncError and
- * bare "FAILED " kept for older writes) strip to the message the screens
- * headline.
+ * no message). Only the exact stamp shapes count ("FAILED", "FAILED " and
+ * "FAILED — "); anything else starting with those letters is not a stamped
+ * result.
  */
 internal fun syncFailureOf(lastResult: String): String {
-    if (!lastResult.startsWith("FAILED")) return ""
-    return lastResult.removePrefix("FAILED — ").removePrefix("FAILED ").removePrefix("FAILED")
+    if (lastResult == "FAILED") return ""
+    if (!lastResult.startsWith("FAILED — ") && !lastResult.startsWith("FAILED ")) return ""
+    return lastResult.removePrefix("FAILED — ").removePrefix("FAILED ")
 }
 
 /**

@@ -14,6 +14,12 @@ import org.junit.Test
 class HealthSyncTest {
 
     @Test
+    fun `only exact stamps unstamped`() {
+        assertEquals("", syncFailureOf("FAILEDfoo"))
+        assertEquals("", syncFailureOf("FAILED —"))
+    }
+
+    @Test
     fun `only failures unstamped, everything else reads as no failure`() {
         assertEquals("HTTP 500: boom", syncFailureOf("FAILED — HTTP 500: boom"))
         assertEquals("HTTP 500: boom", syncFailureOf("FAILED HTTP 500: boom"))
@@ -57,6 +63,10 @@ class HealthSyncTest {
         // A different incident stays visible — its Details prescribe a
         // different fix (e.g. summary 401 hides nothing about sync 500).
         assertTrue(showNestedSyncCard("HTTP 500: boom", "HTTP 401: denied"))
+        // Provider-side failures never share the summary's server headline,
+        // so a server incident neither suppresses nor clears them.
+        assertTrue(showNestedSyncCard("Permission screen unavailable", "HTTP 500: boom"))
+        assertTrue(showNestedSyncCard("Health Connect unavailable on this device", "HTTP 500: boom"))
         // Nothing to card.
         assertFalse(showNestedSyncCard("", ""))
         assertFalse(showNestedSyncCard("", "HTTP 500: boom"))
@@ -83,6 +93,14 @@ class HealthSyncTest {
         assertEquals(
             "FAILED — Permission screen returned without a grant",
             clearedSyncResult("FAILED — Permission screen returned without a grant", "HTTP 500: boom"),
+        )
+        assertEquals(
+            "FAILED — Permission screen unavailable",
+            clearedSyncResult("FAILED — Permission screen unavailable", "HTTP 500: boom"),
+        )
+        assertEquals(
+            "FAILED — Health Connect unavailable on this device",
+            clearedSyncResult("FAILED — Health Connect unavailable on this device", "HTTP 500: boom"),
         )
         assertEquals(
             "FAILED — sync already in progress",

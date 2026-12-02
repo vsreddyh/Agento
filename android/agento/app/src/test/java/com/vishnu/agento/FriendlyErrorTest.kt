@@ -82,6 +82,21 @@ class FriendlyErrorTest {
     }
 
     @Test
+    fun `permission screen failures headline permission even when unavailable`() {
+        // "unavailable" used to route these into the 5xx arm (#643): a grant
+        // flow headlined as a server problem, with wait-and-retry guidance.
+        assertEquals("Permission needed", friendlyError("Permission screen unavailable").title)
+        assertEquals("Permission needed", friendlyError("Permission screen returned without a grant").title)
+    }
+
+    @Test
+    fun `device-side unavailable never reads as a server problem`() {
+        // The Health Connect platform strings share no headline with any
+        // server incident, so no server recovery clears or suppresses them.
+        assertEquals("Something went wrong", friendlyError("Health Connect unavailable on this device").title)
+    }
+
+    @Test
     fun `classification ignores the device locale`() {
         // tr lowercases "I" to "ı", which used to reroute "INTERNAL ERROR" to
         // generic (#643). Pin it under an explicit locale so any machine
