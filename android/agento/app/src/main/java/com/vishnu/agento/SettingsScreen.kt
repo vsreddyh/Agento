@@ -545,7 +545,9 @@ internal fun SettingsScreen(
                         val syncFailure = syncFailureOf(state.lastResult)
                         if (syncFailure.isNotEmpty()) {
                             ErrorCard(raw = syncFailure)
-                        } else if (state.lastResult.isNotEmpty() && state.lastResult != "syncing…") {
+                        } else if (state.lastResult.isNotEmpty() && state.lastResult != "syncing…" &&
+                            !isFailureRecord(state.lastResult)
+                        ) {
                             HintLine(state.lastResult)
                         }
                     }

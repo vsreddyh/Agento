@@ -156,22 +156,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 /**
- * The sync failure without the view-model stamp (#643): "" when the result
- * is not a failure at all ("syncing…", "OK …", blank, or a bare stamp with
- * no message). Only the exact stamp shapes count ("FAILED", "FAILED " and
- * "FAILED — "); anything else starting with those letters is not a stamped
- * result.
+ * Whether [lastResult] is a stamped sync failure at all (#643), as opposed
+ * to an in-flight ("syncing…"), success ("OK …") or idle ("") result. Only
+ * the exact stamp shapes count ("FAILED", "FAILED " and "FAILED — ");
+ * anything else starting with those letters is not a stamped result.
+ */
+internal fun isFailureRecord(lastResult: String): Boolean =
+    lastResult == "FAILED" || lastResult.startsWith("FAILED ") || lastResult.startsWith("FAILED —")
+
+/**
+ * The sync failure without the view-model stamp (#643): the message, or ""
+ * when the record carries none. A stamped-but-empty record ("FAILED — ")
+ * cannot headline, card or match an incident — like the old blank-ErrorCard
+ * early return, it renders nothing until the next sync overwrites it.
  */
 internal fun syncFailureOf(lastResult: String): String {
-    if (lastResult == "FAILED") return ""
-    if (!lastResult.startsWith("FAILED — ") && !lastResult.startsWith("FAILED ")) return ""
-    return lastResult.removePrefix("FAILED — ").removePrefix("FAILED ")
+    if (!isFailureRecord(lastResult)) return ""
+    if (lastResult == "FAILED" || lastResult == "FAILED ") return ""
+    if (lastResult.startsWith("FAILED — ")) return lastResult.removePrefix("FAILED — ")
+    if (lastResult.startsWith("FAILED ")) return lastResult.removePrefix("FAILED ")
+    return "" // "FAILED —": stamp and separator, no message
 }
 
 /**
- * Provider-side sync failures never reached the server, so they must not
- * headline as a server problem (#643): they render as plain text naming
- * Health Connect.
+ * Names the "Health Connect"*-prefixed sync failures (#643): they never
+ * reached the server, so they render as plain text instead of headlining as
+ * a server problem. Other provider-side failures (permission, transient)
+ * card under their own headline, never the server one.
  */
 internal fun isHealthConnectFailure(stripped: String): Boolean =
     stripped.startsWith("Health Connect")

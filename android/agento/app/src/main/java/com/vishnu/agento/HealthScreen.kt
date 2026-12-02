@@ -179,7 +179,12 @@ internal fun HealthScreen(
                             onRetry = { model.syncNow() }.takeIf { !sync.syncing && !busy },
                         )
                     }
-                } else if (sync.lastResult.isNotEmpty() && sync.lastResult != "syncing…") {
+                } else if (sync.lastResult.isNotEmpty() && sync.lastResult != "syncing…" &&
+                    !isFailureRecord(sync.lastResult)
+                ) {
+                    // A non-failure note (usually the last "OK …"): failure
+                    // records with an empty message render nothing — like the
+                    // old blank-ErrorCard early return, never a leaked stamp.
                     MiuixText(
                         sync.lastResult,
                         style = MiuixTheme.textStyles.footnote2,
@@ -399,7 +404,10 @@ private fun formatHealthDay(day: String): String =
  * A different incident stays visible with its own Details. Provider-side
  * failures card under their own headline (permission, generic), never the
  * server one — "Health Connect"*-prefixed ones render as plain text instead
- * — so they are never suppressed or cleared as the summary's incident.
+ * — so no summary incident suppresses or clears them. That holds because no
+ * summary GET failure headlines that way today (server, network and shape
+ * arms); it is producer-dependent, not structural — a permission-headlined
+ * summary error would match by design.
  */
 internal fun showNestedSyncCard(syncFailure: String, summaryError: String): Boolean =
     syncFailure.isNotEmpty() && !sameIncident(syncFailure, summaryError)

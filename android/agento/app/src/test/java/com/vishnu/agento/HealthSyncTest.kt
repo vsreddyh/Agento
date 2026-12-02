@@ -20,6 +20,40 @@ class HealthSyncTest {
     }
 
     @Test
+    fun `a stamped record is a failure even with no message`() {
+        assertTrue(isFailureRecord("FAILED"))
+        assertTrue(isFailureRecord("FAILED "))
+        assertTrue(isFailureRecord("FAILED —"))
+        assertTrue(isFailureRecord("FAILED — "))
+        assertTrue(isFailureRecord("FAILED — HTTP 500: boom"))
+        assertFalse(isFailureRecord("FAILEDfoo"))
+        assertFalse(isFailureRecord("syncing…"))
+        assertFalse(isFailureRecord("OK (200) — synced"))
+        assertFalse(isFailureRecord(""))
+    }
+
+    @Test
+    fun `an empty error body keeps its status code`() {
+        // SyncClient.post used to record "": the one fact the failure had —
+        // the status — was dropped, and the screens leaked a visible
+        // "FAILED — " stamp they could neither card nor clear.
+        assertEquals("HTTP 500", syncErrorMessage(500, null))
+        assertEquals("HTTP 500", syncErrorMessage(500, ""))
+        assertEquals("HTTP 500", syncErrorMessage(500, "   "))
+        assertEquals("boom", syncErrorMessage(500, "boom"))
+    }
+
+    @Test
+    fun `a blank record renders nothing and survives recovery`() {
+        // No message to headline or match: like the old blank-ErrorCard
+        // early return it stays invisible (never a leaked stamp) until the
+        // next sync overwrites it.
+        assertEquals("", syncFailureOf("FAILED — "))
+        assertFalse(showNestedSyncCard("", "HTTP 500: boom"))
+        assertEquals("FAILED — ", clearedSyncResult("FAILED — ", "HTTP 500: boom"))
+    }
+
+    @Test
     fun `only failures unstamped, everything else reads as no failure`() {
         assertEquals("HTTP 500: boom", syncFailureOf("FAILED — HTTP 500: boom"))
         assertEquals("HTTP 500: boom", syncFailureOf("FAILED HTTP 500: boom"))

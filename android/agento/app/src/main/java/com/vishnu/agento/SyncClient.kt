@@ -110,7 +110,7 @@ class SyncClient(context: Context) {
                 SyncResult(
                     success = response.isSuccessful,
                     statusCode = response.code,
-                    message = response.body?.string()?.take(500) ?: "",
+                    message = syncErrorMessage(response.code, response.body?.string()?.take(500)),
                 )
             }
         } catch (e: Exception) {
@@ -118,3 +118,12 @@ class SyncClient(context: Context) {
         }
     }
 }
+
+/**
+ * Error message for a failed sync POST (#643): the body when the server
+ * sent one, else the bare status code. An empty body used to record "" —
+ * dropping the one fact the failure had — which the screens then leaked as
+ * a visible "FAILED — " stamp they could neither card nor clear.
+ */
+internal fun syncErrorMessage(statusCode: Int, body: String?): String =
+    if (body.isNullOrBlank()) "HTTP $statusCode" else body
