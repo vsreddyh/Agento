@@ -191,10 +191,10 @@ internal fun isHealthConnectFailure(stripped: String): Boolean =
  * Whether [syncFailure] (already unstamped, see [syncFailureOf]) and
  * [summaryError] report the same incident (#643).
  *
- * Compared by friendly headline, not raw text: the summary GET and the sync
- * POST format the same HTTP failure differently ("HTTP 500: <body>" vs the
- * bare body), so string equality never matches. A generic headline never
- * matches either: two unclassifiable failures sharing it are different
+ * Compared by friendly headline, not raw text: the summary GET extracts the
+ * envelope detail ("HTTP 500: <detail>") while the sync POST records the
+ * status-prefixed body, so string equality never matches. A generic headline
+ * never matches either: two unclassifiable failures sharing it are different
  * Details, not one incident.
  */
 internal fun sameIncident(syncFailure: String, summaryError: String): Boolean {

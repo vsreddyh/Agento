@@ -36,14 +36,18 @@ class HealthSyncTest {
     }
 
     @Test
-    fun `an empty error body keeps its status code`() {
-        // SyncClient.post used to record "": the one fact the failure had —
-        // the status — was dropped, and the screens leaked a visible
-        // "FAILED — " stamp they could neither card nor clear.
+    fun `a sync failure always carries its status`() {
+        // The summary GET formats "HTTP <code>: <detail>"; the sync record
+        // must headline the same way, or the same JSON-envelope error reads
+        // as two incidents (the raw envelope has no status needle).
         assertEquals("HTTP 500", syncErrorMessage(500, null))
         assertEquals("HTTP 500", syncErrorMessage(500, ""))
         assertEquals("HTTP 500", syncErrorMessage(500, "   "))
-        assertEquals("boom", syncErrorMessage(500, "boom"))
+        assertEquals("HTTP 500: boom", syncErrorMessage(500, "boom"))
+        assertEquals(
+            "HTTP 500: {\"detail\":\"health store unavailable\"}",
+            syncErrorMessage(500, "{\"detail\":\"health store unavailable\"}"),
+        )
     }
 
     @Test
@@ -75,10 +79,25 @@ class HealthSyncTest {
 
     @Test
     fun `the same incident reads the same however each side formats it`() {
-        // The summary GET wraps the body ("HTTP 500: <body>") while the sync
-        // POST records it bare — raw equality never matches, the headline does.
+        // The summary GET extracts the envelope detail ("HTTP 500: <detail>")
+        // while the sync POST records the status-prefixed body — the headline
+        // matches either way, which is what makes them one incident.
         assertTrue(sameIncident("Internal Server Error", "HTTP 500: Internal Server Error"))
         assertTrue(sameIncident("HTTP 503: maintenance", "HTTP 503: maintenance window"))
+        // Real producer shapes: JSON envelope on POST, extracted detail on
+        // GET, same Mongo outage / same wrong password.
+        assertTrue(
+            sameIncident(
+                "HTTP 500: {\"detail\":\"health store unavailable\"}",
+                "HTTP 500: health store unavailable",
+            ),
+        )
+        assertTrue(
+            sameIncident(
+                "HTTP 401: {\"detail\":\"invalid token\"}",
+                "HTTP 401: invalid token",
+            ),
+        )
         assertFalse(sameIncident("HTTP 401: denied", "HTTP 500: boom"))
     }
 
@@ -114,6 +133,22 @@ class HealthSyncTest {
         // Same incident, now fetching fine: the record goes with the card.
         assertEquals("", clearedSyncResult("FAILED — HTTP 500: boom", "HTTP 500: boom"))
         assertEquals("", clearedSyncResult("FAILED Internal Server Error", "HTTP 500: Internal Server Error"))
+        // Real producer shapes: the envelope-wrapped POST record clears
+        // against the extracted-detail summary error, and vice versa.
+        assertEquals(
+            "",
+            clearedSyncResult(
+                "FAILED — HTTP 500: {\"detail\":\"health store unavailable\"}",
+                "HTTP 500: health store unavailable",
+            ),
+        )
+        assertEquals(
+            "",
+            clearedSyncResult(
+                "FAILED — HTTP 401: {\"detail\":\"invalid token\"}",
+                "HTTP 401: invalid token",
+            ),
+        )
         // A sync-only failure with a healthy summary stays for the next sync
         // to overwrite — the GET says nothing about the POST.
         assertEquals(

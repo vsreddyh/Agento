@@ -110,7 +110,7 @@ class SyncClient(context: Context) {
                 SyncResult(
                     success = response.isSuccessful,
                     statusCode = response.code,
-                    message = syncErrorMessage(response.code, response.body?.string()?.take(500)),
+                    message = syncErrorMessage(response.code, response.body?.string()),
                 )
             }
         } catch (e: Exception) {
@@ -120,10 +120,13 @@ class SyncClient(context: Context) {
 }
 
 /**
- * Error message for a failed sync POST (#643): the body when the server
- * sent one, else the bare status code. An empty body used to record "" —
- * dropping the one fact the failure had — which the screens then leaked as
- * a visible "FAILED — " stamp they could neither card nor clear.
+ * Message for a sync POST result (#643): the body (bounded) when the server
+ * sent one, else the bare status code. The status is always present — the
+ * summary GET formats failures as "HTTP <code>: <detail>", and the sync
+ * record must headline the same way, or the same incident reads as two
+ * (raw JSON envelope on POST has no status needle for the classifier).
  */
-internal fun syncErrorMessage(statusCode: Int, body: String?): String =
-    if (body.isNullOrBlank()) "HTTP $statusCode" else body
+internal fun syncErrorMessage(statusCode: Int, body: String?): String {
+    val text = body?.take(500).orEmpty()
+    return if (text.isBlank()) "HTTP $statusCode" else "HTTP $statusCode: $text"
+}
