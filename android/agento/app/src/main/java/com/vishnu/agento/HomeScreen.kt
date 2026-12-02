@@ -507,9 +507,11 @@ private fun SpendChart(values: List<Double>) {
  * are snapshot state, so hints recompose on scroll and on layout): the
  * leading fade shows only past the start, the trailing one only before
  * the end, and neither shows when everything fits (wide viewport). The
- * chart lands on the newest bars (initial scroll End — a stale-first
- * landing would hide today), so at rest the leading hint is the visible
- * one. Overlays take no input, so swipes still reach the chart. Fades to
+ * chart lands on the newest bars: bare initialScroll cannot do it (the
+ * producer is still empty on first layout, so End resolves to 0 and locks
+ * — 2.5.2 applies initialScroll exactly once), so a one-shot effect drives
+ * an explicit scroll to End once layout reports a real max. Overlays take
+ * no input, so swipes still reach the chart. Fades to
  * the Miuix card container, matching HomeCard's default colors. */
 @Composable
 private fun ScrollHintChart(
@@ -517,6 +519,15 @@ private fun ScrollHintChart(
     content: @Composable BoxScope.(VicoScrollState) -> Unit,
 ) {
     val scrollState = rememberVicoScrollState(initialScroll = Scroll.Absolute.End)
+    // One-shot newest-first landing (see KDoc): re-fires only if the max
+    // itself changes later, never on plain scrolls.
+    var landedAtEnd by remember { mutableStateOf(false) }
+    LaunchedEffect(scrollState.maxValue) {
+        if (!landedAtEnd && scrollState.maxValue > 0f) {
+            landedAtEnd = true
+            scrollState.scroll(Scroll.Absolute.End)
+        }
+    }
     Box(modifier = Modifier.fillMaxWidth().height(height)) {
         content(scrollState)
         if (scrollState.value > 0f) {
