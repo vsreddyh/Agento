@@ -8,6 +8,7 @@ package com.vishnu.agento
  */
 
 import androidx.compose.foundation.layout.*
+import android.graphics.Path
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -17,13 +18,19 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberColumnCartesianLayer
+import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLine
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLayer
 import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
+import com.patrykandpatrick.vico.compose.common.component.rememberShapeComponent
+import com.patrykandpatrick.vico.core.cartesian.layer.LineCartesianLayer
+import com.patrykandpatrick.vico.core.common.Fill
+import com.patrykandpatrick.vico.core.common.shape.Shape
 import com.patrykandpatrick.vico.compose.cartesian.axis.rememberBottom
 import com.patrykandpatrick.vico.core.cartesian.axis.HorizontalAxis
 import com.patrykandpatrick.vico.core.cartesian.data.CartesianChartModelProducer
@@ -485,7 +492,9 @@ private fun SpendChart(values: List<Double>) {
 
 /** Weight trend over the 30-day window: one line series per contiguous
  * run (gaps break the line) with x pinned to day offsets, plus a date
- * axis so spaced-apart points keep their true time spacing. The window
+ * axis so spaced-apart points keep their true time spacing. Every entry
+ * also gets a dot (#651: one-point runs draw no segments, so isolated
+ * weigh-ins were invisible without markers). The window
  * start is passed in from the load snapshot — recomputing "today" here
  * would shift the axis off the data on a midnight rollover. */
 @Composable
@@ -503,7 +512,40 @@ private fun WeightChart(
     }
     CartesianChartHost(
         chart = rememberCartesianChart(
-            rememberLineCartesianLayer(),
+            // #651: one-point runs draw no segments, so isolated weigh-ins
+            // were invisible (Vico draws segments, not points, and no
+            // markers were configured). Dots on every entry keep the
+            // per-run gap breaks while making single-day runs visible.
+            // Line + dots share the theme primary so the series stays one
+            // color in light and dark mode.
+            rememberLineCartesianLayer(
+                lineProvider = LineCartesianLayer.LineProvider.series(
+                    LineCartesianLayer.rememberLine(
+                        fill = LineCartesianLayer.LineFill.single(
+                            Fill(MaterialTheme.colorScheme.primary.toArgb()),
+                        ),
+                        pointProvider = LineCartesianLayer.PointProvider.single(
+                            LineCartesianLayer.Point(
+                                rememberShapeComponent(
+                                    Fill(MaterialTheme.colorScheme.primary.toArgb()),
+                                    // 2.5.2 core ships no oval (only
+                                    // Shape.Rectangle), so the dot is a
+                                    // bounds-fitted oval drawn by hand.
+                                    Shape { _, path, left, top, right, bottom ->
+                                        path.addOval(
+                                            left,
+                                            top,
+                                            right,
+                                            bottom,
+                                            Path.Direction.CW,
+                                        )
+                                    },
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
             bottomAxis = HorizontalAxis.rememberBottom(
                 valueFormatter = CartesianValueFormatter { _, x, _ ->
                     // Round to the nearest day and leave out-of-range
