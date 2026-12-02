@@ -94,19 +94,26 @@ recreate() {
     fi
 }
 
-# sibling_live <service> — true when another long-running service has a
-# running record: the stack is up, so this service being gone is an anomaly,
-# not maintenance. A fully stopped stack (no live siblings) is left alone —
-# `stop`/`clean` remove records, and a bare `podman stop`/`podman-compose
-# stop` of everything reads the same as intentional downtime.
+# sibling_live <service> — true when another long-running service is
+# genuinely up: a running record whose status is not transitional. A
+# sibling mid-restart (or paused, held, or being created) does NOT count —
+# otherwise the watchdog would run its own `rm -f + up -d` concurrently
+# with compose's recreate during `hermes.sh restart`. No live siblings means
+# the whole stack is down on purpose (or mid-deploy with nothing yet up):
+# leave alone.
 sibling_live() {
-    local svc="$1" other name running
+    local svc="$1" other name running status
     for other in $SERVICES; do
         [[ "$other" == "$svc" ]] && continue
         name="$(compose_container_for "$other")"
         [[ -z "$name" ]] && continue
         running="$(inspect_field "$name" '{{.State.Running}}')"
-        [[ "$running" == "true" ]] && return 0
+        [[ "$running" != "true" ]] && continue
+        status="$(inspect_field "$name" '{{.State.Status}}')"
+        case "$status" in
+            restarting|paused|created|removing) continue ;;
+        esac
+        return 0
     done
     return 1
 }
