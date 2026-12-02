@@ -31,9 +31,12 @@ set -euo pipefail
 # maintenance is recreated within a minute by design — take the whole stack
 # down with `hermes.sh stop` instead.
 #
-# Recreate is `podman rm -f` + `podman-compose up -d <service>`: `up -d`
-# alone considers a stale-"running" record fine (config unchanged) and is a
-# no-op, so the record has to go first.
+# Recreate is `podman rm -f <name>` + `podman-compose --env-file .env
+# -f docker/docker-compose.yml up -d <service>` from the repo root (the
+# `podman_compose()` wrapper in scripts/lib/common.sh supplies those flags —
+# without `--env-file`, compose reads `.env` from `docker/` and every secret
+# falls back empty): plain `up -d` keeps a stale-"running" record, so the
+# record has to go first.
 #
 # `install` / `remove` manage the every-minute crontab entry (mirroring
 # sysmon.sh). Wired into `hermes.sh init` / `clean`, like the sysmon sampler —
@@ -58,8 +61,9 @@ command -v info >/dev/null 2>&1 || info() { echo -e "\033[0;32m[INFO]\033[0m  $*
 # retention record is healthy and must never trigger a recreate.
 SERVICES="health-api proxy"
 # A non-healthy container is only recreated once its failing streak passes
-# this: "unhealthy" already implies retries exhausted (10 x 10s), and the
-# same bar keeps a slow-starting container from being killed mid-boot.
+# this: "unhealthy" already implies retries exhausted (10 x 10s). Boots need
+# no bar here — "starting" containers are hands-off before the streak is
+# ever consulted (see check_service).
 UNHEALTHY_STREAK=3
 
 log() {
