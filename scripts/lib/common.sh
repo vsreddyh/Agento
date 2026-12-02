@@ -113,6 +113,38 @@ load_root_env_fill() {
     _env_file_apply fill "$@"
 }
 
+# _sudo — sudo that never blocks waiting for a password: prompts when a
+# human is present (tty on stdin), fails fast otherwise (cron has no one
+# to ask — a bare sudo would hang on the prompt while holding locks).
+_sudo() {
+    if [[ -t 0 ]]; then
+        sudo "$@"
+    else
+        sudo -n "$@"
+    fi
+}
+
+# _PODMAN_STORE — which podman store this process uses ("user" or "sudo").
+# Resolved once per process by _podman_pick_store, NOT lazily inside
+# podman_or_sudo: every podman call here runs inside $() (command
+# substitution), and assignments made in a subshell die with it — a lazy
+# memoize would silently re-evaluate on every call and the store could
+# flip mid-run. Callers resolve it once in the main flow (check(),
+# sample()) so discovery and mutation share one decision for the run;
+# direct podman_or_sudo users outside those flows fall back to per-call
+# evaluation.
+_PODMAN_STORE=""
+_podman_pick_store() {
+    if [[ -n "$_PODMAN_STORE" ]]; then
+        return 0
+    fi
+    if podman info &>/dev/null 2>&1; then
+        _PODMAN_STORE=user
+    else
+        _PODMAN_STORE=sudo
+    fi
+}
+
 # podman_or_sudo — podman against the single store this checkout's stack
 # lives in. Plain `podman` when the user socket answers, `sudo podman`
 # when only the system socket does (fresh installs without a user socket —
@@ -121,10 +153,11 @@ load_root_env_fill() {
 # `podman` discovery that sees nothing while a sudo `up -d` could have
 # healed is a silent blind spot, and vice versa.
 podman_or_sudo() {
-    if podman info &>/dev/null 2>&1; then
-        podman "$@"
+    _podman_pick_store
+    if [[ "$_PODMAN_STORE" == sudo ]]; then
+        _sudo podman "$@"
     else
-        sudo podman "$@"
+        podman "$@"
     fi
 }
 
@@ -214,15 +247,18 @@ container_is_ours() {
 }
 
 # Run podman-compose, transparently falling back to sudo when the current
-# session has no user podman socket (fresh install / first run).
+# session has no user podman socket (fresh install / first run). Shares the
+# memoized store decision with podman_or_sudo above, so a compose `up -d`
+# always acts on the store discovery just read — never a mix.
 #
 # --env-file: interpolation reads the single root .env. Without it, compose
 # looks for .env in the compose file's dir (docker/ or test/) and every
 # ${VAR} (tokens, MONGODB_URI, ...) silently falls back to empty/default.
 podman_compose() {
-    if podman info &>/dev/null 2>&1; then
-        podman-compose --env-file "$REPO/.env" "$@"
+    _podman_pick_store
+    if [[ "$_PODMAN_STORE" == sudo ]]; then
+        _sudo podman-compose --env-file "$REPO/.env" "$@"
     else
-        sudo podman-compose --env-file "$REPO/.env" "$@"
+        podman-compose --env-file "$REPO/.env" "$@"
     fi
 }

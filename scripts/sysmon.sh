@@ -36,6 +36,11 @@ sample() {
     local cpu load1 now mem_pct swap_pct disk_pct
     local pre_total pre_idle post_total post_idle dtotal didle
 
+    # One store decision for the whole sample (see _podman_pick_store):
+    # without this, concurrent sysmon/container-watchdog runs could read
+    # different stores for the same minute.
+    _podman_pick_store
+
     load1="$(cut -d' ' -f1 /proc/loadavg)"
 
     # CPU% via two /proc/stat reads ~1s apart (tmp worktables keep /proc/stat

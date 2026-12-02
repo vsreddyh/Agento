@@ -100,11 +100,12 @@ recreate() {
     fi
 }
 
-# service_live <service> — the record exists, claims running, and is not
-# in a transitional or held status: restarting (policy working), paused
-# (operator hold), created/removing (compose mid-operation). This is the
-# liveness half of every decision here.
-service_live() {
+# peer_live <service> — the record exists, claims running, and is not in a
+# pausing one service for inspection is an operator hold on that service,
+# not a stack shutdown — the other service must keep healing beside it.
+# Transitional states (restarting/created/removing) still do not count:
+# those are compose mid-operation.
+peer_live() {
     local svc="$1" name running status
     name="$(compose_container_for "$svc")"
     [[ -n "$name" ]] || return 1
@@ -112,32 +113,32 @@ service_live() {
     [[ "$running" == "true" ]] || return 1
     status="$(inspect_field "$name" '{{.State.Status}}')"
     case "$status" in
-        restarting|paused|created|removing) return 1 ;;
+        restarting|created|removing) return 1 ;;
     esac
     return 0
 }
 
-# sibling_live <service> — another long-running service is live: the stack
-# is up, so this service being gone is an anomaly, not maintenance. No live
-# siblings means the whole stack is down (or mid-deploy with nothing yet
-# up): leave alone.
+# sibling_live <service> — another long-running service is live enough that
+# the stack counts as up: a fully paused stack reads as intentionally held,
+# but one paused service next to a dead one is an anomaly to heal, not a
+# reason to stand down the survivor.
 sibling_live() {
     local svc="$1" other
     for other in $SERVICES; do
         [[ "$other" == "$svc" ]] && continue
-        if service_live "$other"; then
+        if peer_live "$other"; then
             return 0
         fi
     done
     return 1
 }
 
-# any_live — at least one long-running service is live. Drives the state
-# file below.
+# any_live — at least one long-running service is live (a paused one
+# counts: the stack is up, even if held). Drives the state file below.
 any_live() {
     local svc
     for svc in $SERVICES; do
-        if service_live "$svc"; then
+        if peer_live "$svc"; then
             return 0
         fi
     done
@@ -277,6 +278,10 @@ check() {
         # next cron overlaps it against the same service. Skip-if-running,
         # mirroring sysmon.sh record.
         flock -n 9 || { log "previous check still running — skipping."; return 0; }
+        # One store decision for the whole run (see _podman_pick_store):
+        # resolving it here, in the main flow rather than inside $(),
+        # keeps discovery and mutation from disagreeing mid-run.
+        _podman_pick_store
         local svc rc=0 prev cur
         for svc in $SERVICES; do
             check_service "$svc" || rc=1
