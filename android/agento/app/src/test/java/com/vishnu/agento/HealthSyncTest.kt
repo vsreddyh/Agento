@@ -16,7 +16,7 @@ class HealthSyncTest {
     @Test
     fun `only exact stamps unstamped`() {
         assertEquals("", syncFailureOf("FAILEDfoo"))
-        assertEquals("", syncFailureOf("FAILED —"))
+        assertEquals("", syncFailureOf("FAILED — "))
     }
 
     @Test
