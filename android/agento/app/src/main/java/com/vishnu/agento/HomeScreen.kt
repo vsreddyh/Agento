@@ -530,7 +530,7 @@ private fun WeightChart(
                                     Fill(MaterialTheme.colorScheme.primary.toArgb()),
                                     // 2.5.2 core ships no oval (only
                                     // Shape.Rectangle), so the dot is a
-                                    // stroked-bounds oval drawn by hand.
+                                    // bounds-fitted oval drawn by hand.
                                     Shape { _, path, left, top, right, bottom ->
                                         path.addOval(
                                             left,
