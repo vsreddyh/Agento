@@ -30,7 +30,9 @@ import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberColumnCartesianLayer
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLine
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLayer
+import com.patrykandpatrick.vico.compose.cartesian.VicoScrollState
 import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
+import com.patrykandpatrick.vico.compose.cartesian.rememberVicoScrollState
 import com.patrykandpatrick.vico.compose.common.component.rememberShapeComponent
 import com.patrykandpatrick.vico.core.cartesian.layer.LineCartesianLayer
 import com.patrykandpatrick.vico.core.common.Fill
@@ -491,6 +493,7 @@ private fun SpendChart(values: List<Double>) {
         CartesianChartHost(
             chart = rememberCartesianChart(rememberColumnCartesianLayer()),
             modelProducer = producer,
+            scrollState = it,
             modifier = Modifier.fillMaxSize(),
         )
     }
@@ -499,26 +502,34 @@ private fun SpendChart(values: List<Double>) {
 /** #652: the column charts keep Vico's sideways-scrollable columns, so a
  * glance shows only a slice of the window with nothing saying it scrolls.
  * A trailing-edge fade over the card surface says more bars sit
- * off-screen. Column counts are fixed (30 spend days, 7 completion days)
- * and always overflow the ~6 visible columns, so the hint is structural,
- * not conditional — and the overlay takes no input, so swipes still reach
- * the chart. Fades to the Miuix card container, matching HomeCard. */
+ * off-screen. It is gated on the chart's own scroll state (both value and
+ * max are snapshot state, so the hint recomposes on scroll and on
+ * layout): no fade when everything fits (wide viewport), and none at the
+ * end of the scroll, so the newest bar is never veiled once reached. The
+ * overlay takes no input, so swipes still reach the chart. Fades to the
+ * Miuix card container, matching HomeCard's default colors. */
 @Composable
-private fun ScrollHintChart(height: Dp = 160.dp, content: @Composable BoxScope.() -> Unit) {
+private fun ScrollHintChart(
+    height: Dp = 160.dp,
+    content: @Composable BoxScope.(VicoScrollState) -> Unit,
+) {
+    val scrollState = rememberVicoScrollState()
     Box(modifier = Modifier.fillMaxWidth().height(height)) {
-        content()
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .fillMaxHeight()
-                .width(28.dp)
-                .background(
-                    Brush.horizontalGradient(
-                        0f to Color.Transparent,
-                        1f to MiuixTheme.colorScheme.surfaceContainer,
+        content(scrollState)
+        if (scrollState.value < scrollState.maxValue) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(28.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            1f to MiuixTheme.colorScheme.surfaceContainer,
+                        ),
                     ),
-                ),
-        )
+            )
+        }
     }
 }
 
@@ -610,6 +621,7 @@ private fun CompletionsChart(values: List<Double>) {
         CartesianChartHost(
             chart = rememberCartesianChart(rememberColumnCartesianLayer()),
             modelProducer = producer,
+            scrollState = it,
             modifier = Modifier.fillMaxSize(),
         )
     }
