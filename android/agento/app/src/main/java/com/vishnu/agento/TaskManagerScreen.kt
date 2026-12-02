@@ -302,10 +302,15 @@ internal fun TaskManagerScreen(
     // and the editor stay live. Synthetic "__create__" covers the dialog
     // save path, which has no task id of its own.
     //
+    // The value says what the request will do to the row (#635), which the
+    // merge needs to decide whether a page that lands meanwhile may show its
+    // own copy: a delete or a resolve that already left the local list must
+    // not come back, while the same row on Done/All is supposed to be there.
+    //
     // Every launch site clears its mark in `finally`: a cancelled request
     // must not leave a row disabled until the next composition.
-    var busyIds by remember { mutableStateOf(setOf<String>()) }
-    fun markBusy(id: String) { busyIds = busyIds + id }
+    var busyIds by remember { mutableStateOf(mapOf<String, PendingMutation>()) }
+    fun markBusy(id: String, kind: PendingMutation) { busyIds = busyIds + (id to kind) }
     fun unmarkBusy(id: String) { busyIds = busyIds - id }
     // Day-grouped sections (Overdue/Today/…); flat list when off or on
     // the Done filter, where buckets carry no meaning.
@@ -391,19 +396,22 @@ internal fun TaskManagerScreen(
                 //
                 // Rows with a request in flight are protected the same way
                 // (#635): the server may not have applied that mutation yet,
-                // so the page's copy of the row is the pre-mutation one —
-                // taking it would undo the optimistic update, or bring back a
-                // row whose delete is still in flight. A row with no local
-                // copy was removed here (a delete, or an exit that finished)
-                // and must not come back. A local copy is only kept while it
-                // belongs to the list this page answers: after a filter switch
-                // `tasks` still holds the previous filter's rows, and an edit
-                // started on Done must not insert its completed row into Open.
+                // so the page's copy of the row may be the pre-mutation one.
+                // A local copy is only kept while it belongs to the list this
+                // page answers: after a filter switch `tasks` still holds the
+                // previous filter's rows, and an edit started on Done must not
+                // insert its completed row into Open. A row with no local copy
+                // was removed here (a delete, or an exit that finished) and
+                // must not come back — but only where the row does not belong:
+                // a completed row IS on Done/All, so that page's copy is kept
+                // (dropping it there would lose the row until the next fetch,
+                // since the success path patches by id and fires no refetch).
+                // See PendingMutation.dropsRowFrom.
                 val leaving = exiting.filterValues { it == filter }.keys
-                val busyHere = busyIds.filterTo(HashSet()) { id ->
+                val busyHere = busyIds.filter { (id, kind) ->
                     val local = tasks.firstOrNull { it.id == id }
-                    local == null || filter.lists(local)
-                }
+                    if (local != null) filter.lists(local) else kind.dropsRowFrom(filter)
+                }.keys
                 tasks = mergeRefresh(page.tasks, tasks, leaving + busyHere)
                 listTruncated = page.truncated
                 droppedCount = page.dropped
@@ -480,17 +488,19 @@ internal fun TaskManagerScreen(
             }
         }
         loading = false
-        syncing = false
         hasLoaded = true
         if (stalePage) {
             // Fetch again now that the outrun page is out of the way (#635).
             // Silent: the list already shows the mutation that invalidated it,
-            // so the retry only picks up everything else that changed — and
-            // the sync button keeps spinning until an authoritative page
-            // lands. Bounded by mutations: each retry can only be invalidated
-            // by another response landing, never by this loop.
+            // so the retry only picks up everything else that changed.
+            // `syncing` stays true across the retry, so the sync button keeps
+            // spinning until an authoritative page lands. Bounded by
+            // mutations: each retry can only be invalidated by another
+            // response landing, never by this loop.
             silentRefresh = true
             refreshTick++
+        } else {
+            syncing = false
         }
     }
 
@@ -678,8 +688,8 @@ internal fun TaskManagerScreen(
         tasks = if (filter == ServerTaskFilter.Done) prev else listOf(placeholder) + prev
         // Busy only what is shown: on Done the placeholder never renders, so
         // an orphan tempId would sit in the set for the whole request.
-        if (filter != ServerTaskFilter.Done) markBusy(tempId)
-        markBusy(t.id)
+        if (filter != ServerTaskFilter.Done) markBusy(tempId, PendingMutation.Keep)
+        markBusy(t.id, PendingMutation.Keep)
         scope.launch {
             try {
                 api.batch(listOf(BulkOp("duplicate", t.id))).fold(
@@ -760,7 +770,7 @@ internal fun TaskManagerScreen(
             // in place for.
             tasks = prev.map { if (it.id == t.id) it.copy(completedAt = "__pending__") else it }
         }
-        markBusy(t.id)
+        markBusy(t.id, PendingMutation.Resolve)
         scope.launch {
             try {
                 val finish = if (verb == "skip") api.skip(t.id) else api.complete(t.id)
@@ -864,7 +874,7 @@ internal fun TaskManagerScreen(
         } else {
             prev.map { if (it.id == t.id) it.copy(completedAt = "") else it }
         }
-        markBusy(t.id)
+        markBusy(t.id, PendingMutation.Reopen)
         scope.launch {
             try {
                 api.reopen(t.id).fold(
@@ -901,7 +911,7 @@ internal fun TaskManagerScreen(
         if (t.id in exitingHere || t.id in busyIds) return
         val prev = tasks
         tasks = prev.filterNot { it.id == t.id }
-        markBusy(t.id)
+        markBusy(t.id, PendingMutation.Remove)
         scope.launch {
             try {
                 api.delete(t.id).fold(
@@ -974,11 +984,11 @@ internal fun TaskManagerScreen(
         // twice). The button state is only the visual hint. Dropped taps
         // are logged like the over-cap guard above: nothing was sent and
         // no sync runs, so the log is the only record.
-        if (!bulkActionsLive(ids.toSet(), busyIds)) {
+        if (!bulkActionsLive(ids.toSet(), busyIds.keys)) {
             runCatching { Log.w("TaskManager", "bulk batch dropped: selection busy or empty") }
             return false
         }
-        ids.forEach(::markBusy)
+        ops.forEach { markBusy(it.id, pendingMutationForVerb(it.op)) }
         // Pre-batch rows for the update-purge gate below: read now, not on
         // success — a background refresh in between would compare against
         // already-new values and miss the move (#470 review).
@@ -1138,7 +1148,7 @@ internal fun TaskManagerScreen(
                             // non-empty selection: a fully stale selection
                             // shows disabled buttons instead of a tap that
                             // silently does nothing (#603).
-                            val bulkLive = bulkActionsLive(bulkSelected, busyIds)
+                            val bulkLive = bulkActionsLive(bulkSelected, busyIds.keys)
                             val bulkResolvable = remember(bulkSelected, tasks) {
                                 bulkSelected.any { id ->
                                     tasks.any { it.id == id && it.isOpen() }
@@ -1617,7 +1627,7 @@ internal fun TaskManagerScreen(
                         ) + prev
                         }
                         editing = null
-                        markBusy(tempId)
+                        markBusy(tempId, PendingMutation.Keep)
                         scope.launch {
                             try {
                                 api.create(
@@ -1686,7 +1696,7 @@ internal fun TaskManagerScreen(
                         }
                         tasks = prev.map { if (it.id == next.id) optimistic else it }
                         editing = null
-                        markBusy(next.id)
+                        markBusy(next.id, PendingMutation.Keep)
                         scope.launch {
                             try {
                                 api.update(

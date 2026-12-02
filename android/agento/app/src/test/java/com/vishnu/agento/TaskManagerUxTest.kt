@@ -179,4 +179,34 @@ class TaskManagerUxTest {
         assertTrue(ServerTaskFilter.All.lists(open))
         assertTrue(ServerTaskFilter.All.lists(done))
     }
+
+    @Test
+    fun `a mutation only drops its row where the row does not belong`() {
+        // A completed row still belongs on Done/All, a reopened row on
+        // Open/All — only a delete drops it everywhere. The guard protects a
+        // locally-removed row exactly on the filters it no longer belongs to,
+        // so a filter switch mid-flight keeps the row instead of losing it.
+        assertFalse(PendingMutation.Keep.dropsRowFrom(ServerTaskFilter.Open))
+        assertFalse(PendingMutation.Keep.dropsRowFrom(ServerTaskFilter.Done))
+        assertFalse(PendingMutation.Keep.dropsRowFrom(ServerTaskFilter.All))
+        assertTrue(PendingMutation.Resolve.dropsRowFrom(ServerTaskFilter.Open))
+        assertFalse(PendingMutation.Resolve.dropsRowFrom(ServerTaskFilter.Done))
+        assertFalse(PendingMutation.Resolve.dropsRowFrom(ServerTaskFilter.All))
+        assertFalse(PendingMutation.Reopen.dropsRowFrom(ServerTaskFilter.Open))
+        assertTrue(PendingMutation.Reopen.dropsRowFrom(ServerTaskFilter.Done))
+        assertFalse(PendingMutation.Reopen.dropsRowFrom(ServerTaskFilter.All))
+        assertTrue(PendingMutation.Remove.dropsRowFrom(ServerTaskFilter.Open))
+        assertTrue(PendingMutation.Remove.dropsRowFrom(ServerTaskFilter.Done))
+        assertTrue(PendingMutation.Remove.dropsRowFrom(ServerTaskFilter.All))
+    }
+
+    @Test
+    fun `bulk verbs map to what they do to the row`() {
+        assertEquals(PendingMutation.Resolve, pendingMutationForVerb("complete"))
+        assertEquals(PendingMutation.Resolve, pendingMutationForVerb("skip"))
+        assertEquals(PendingMutation.Reopen, pendingMutationForVerb("reopen"))
+        assertEquals(PendingMutation.Remove, pendingMutationForVerb("delete"))
+        assertEquals(PendingMutation.Keep, pendingMutationForVerb("update"))
+        assertEquals(PendingMutation.Keep, pendingMutationForVerb("duplicate"))
+    }
 }
