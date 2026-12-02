@@ -66,13 +66,20 @@ internal fun HealthScreen(
         // Silent reloads (post-sync) never touch busy: they must neither
         // hide an in-flight manual load nor clear its flag early (which
         // would re-enable Refresh mid-fetch and allow duplicate calls).
+        // Snapshot the failure showing now, before the reset below: the
+        // success path clears a recorded sync failure only for this same
+        // incident (#643), and by the time the page lands `error` is gone.
+        val recoveringFrom = error
         if (!silent) { busy = true; error = "" }
         scope.launch {
             val today = java.time.LocalDate.now(IST).toString()
             HealthApi(context).dailySummary(today).fold(
                 // Any success clears the error: a silent post-sync fetch
-                // must not leave a stale ErrorCard next to fresh cards.
-                onSuccess = { day = it; loaded = true; error = "" },
+                // must not leave a stale ErrorCard next to fresh cards. A
+                // recorded sync failure for the same incident goes with it
+                // (#643) instead of lingering until the next Sync now —
+                // anything else stays for the next sync to overwrite.
+                onSuccess = { day = it; loaded = true; error = ""; model.clearSyncErrorFor(recoveringFrom) },
                 onFailure = { e ->
                     error = e.message ?: e.javaClass.simpleName
                     loaded = true
@@ -145,30 +152,44 @@ internal fun HealthScreen(
                         MiuixText("Last sync ${formatSyncTime(sync.lastSyncAt)}")
                     else -> MiuixText("Never synced on this device.")
                 }
-                if (sync.lastResult.isNotEmpty() && sync.lastResult != "syncing…") {
+                val syncFailure = syncFailureOf(sync.lastResult)
+                if (syncFailure.isNotEmpty()) {
                     // Failures ride ErrorCard like Settings (prefix stripped,
-                    // headline + next-step + Details) — except provider-side
-                    // ones, which never reached the server and would
-                    // otherwise headline as a server problem via the
-                    // "unavailable" arm. Those name Health Connect directly.
-                    if (sync.lastResult.startsWith("FAILED")) {
-                        val stripped = sync.lastResult.removePrefix("FAILED — ").removePrefix("FAILED ")
-                        if (stripped.startsWith("Health Connect")) {
-                            MiuixText(
-                                stripped,
-                                style = MiuixTheme.textStyles.footnote2,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                        } else {
-                            ErrorCard(raw = stripped)
-                        }
-                    } else {
+                    // headline + next-step + Details). "Health Connect"-named
+                    // ones never reached the server, so they render as plain
+                    // text instead of headlining as a server problem; every
+                    // other failure cards under friendlyError's own headline.
+                    if (isHealthConnectFailure(syncFailure)) {
                         MiuixText(
-                            sync.lastResult,
+                            syncFailure,
                             style = MiuixTheme.textStyles.footnote2,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
+                    } else if (showNestedSyncCard(syncFailure, error)) {
+                        // One error surface per incident (#643): while the
+                        // summary card above reports this same failure with
+                        // its own Retry, a second identical card here would
+                        // double-report it with no way to act. A different
+                        // incident stays visible — its Details prescribe a
+                        // different fix. Its Retry re-runs the sync (same
+                        // gate as Sync now: never a second run mid-sync or
+                        // mid-load).
+                        ErrorCard(
+                            raw = syncFailure,
+                            onRetry = { model.syncNow() }.takeIf { !sync.syncing && !busy },
+                        )
                     }
+                } else if (sync.lastResult.isNotEmpty() && sync.lastResult != "syncing…" &&
+                    !isFailureRecord(sync.lastResult)
+                ) {
+                    // A non-failure note (usually the last "OK …"): failure
+                    // records with an empty message render nothing — like the
+                    // old blank-ErrorCard early return, never a leaked stamp.
+                    MiuixText(
+                        sync.lastResult,
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
                 }
                 if (!sync.permissionsGranted) {
                     // Three states, three next-steps (mirroring Settings):
@@ -372,6 +393,24 @@ private fun formatHealthDay(day: String): String =
         java.time.LocalDate.parse(day.trim())
             .format(java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.ENGLISH))
     }.getOrDefault(day)
+
+/**
+ * Whether the Sync card shows its own FAILED card for [syncFailure] (already
+ * unstamped, see [syncFailureOf]) while [summaryError] is showing (#643).
+ *
+ * One error surface per incident: while the summary card above reports this
+ * same failure (see [sameIncident]) with its own Retry, a second identical
+ * card here would double-report it with no way to act — so it is suppressed.
+ * A different incident stays visible with its own Details. Provider-side
+ * failures card under their own headline (permission, generic), never the
+ * server one — "Health Connect"*-prefixed ones render as plain text instead
+ * — so no summary incident suppresses or clears them. That holds because no
+ * summary GET failure headlines that way today (server, network and shape
+ * arms); it is producer-dependent, not structural — a permission-headlined
+ * summary error would match by design.
+ */
+internal fun showNestedSyncCard(syncFailure: String, summaryError: String): Boolean =
+    syncFailure.isNotEmpty() && !sameIncident(syncFailure, summaryError)
 
 /** One titled card on the Health page. */
 @Composable

@@ -114,6 +114,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(lastResult = "FAILED — $message")
     }
 
+    /**
+     * Clears a recorded sync failure once the incident it reports demonstrably
+     * recovers (#643): [summaryError] is the summary failure showing when a
+     * fetch now succeeds, so a sync failure for the same incident goes with
+     * it instead of lingering next to fresh cards until the next Sync now.
+     * Anything else — a sync-only failure with a healthy summary, a different
+     * incident, an in-flight or success result — is left for the next sync to
+     * overwrite, since a GET success says nothing about it.
+     */
+    fun clearSyncErrorFor(summaryError: String) {
+        val cleared = clearedSyncResult(_state.value.lastResult, summaryError)
+        if (cleared != _state.value.lastResult) {
+            _state.value = _state.value.copy(lastResult = cleared)
+        }
+    }
+
     /** Guards re-entry, stamps last sync time only on success, then refreshes. */
     fun syncNow() {
         if (_state.value.syncing) return
@@ -138,3 +154,62 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
+/**
+ * Whether [lastResult] is a stamped sync failure at all (#643), as opposed
+ * to an in-flight ("syncing…"), success ("OK …") or idle ("") result. Counts
+ * the bare stamps ("FAILED", "FAILED ", "FAILED —") and anything carrying a
+ * stamped prefix ("FAILED …", "FAILED — …"); anything else starting with
+ * those letters (e.g. "FAILEDfoo") is not a stamped result.
+ */
+internal fun isFailureRecord(lastResult: String): Boolean =
+    lastResult == "FAILED" || lastResult.startsWith("FAILED ") || lastResult.startsWith("FAILED —")
+
+/**
+ * The sync failure without the view-model stamp (#643): the message, or ""
+ * when the record carries none. A stamped-but-empty record ("FAILED — ")
+ * cannot headline, card or match an incident — like the old blank-ErrorCard
+ * early return, it renders nothing until the next sync overwrites it.
+ */
+internal fun syncFailureOf(lastResult: String): String {
+    if (!isFailureRecord(lastResult)) return ""
+    if (lastResult == "FAILED" || lastResult == "FAILED " || lastResult == "FAILED —") return ""
+    if (lastResult.startsWith("FAILED — ")) return lastResult.removePrefix("FAILED — ")
+    // Remaining stamped shapes start with "FAILED " by construction.
+    return lastResult.removePrefix("FAILED ")
+}
+
+/**
+ * Names the "Health Connect"*-prefixed sync failures (#643): they never
+ * reached the server, so they render as plain text instead of headlining as
+ * a server problem. Other provider-side failures (permission, transient)
+ * card under their own headline, never the server one.
+ */
+internal fun isHealthConnectFailure(stripped: String): Boolean =
+    stripped.startsWith("Health Connect")
+
+/**
+ * Whether [syncFailure] (already unstamped, see [syncFailureOf]) and
+ * [summaryError] report the same incident (#643).
+ *
+ * Compared by friendly headline, not raw text: the summary GET extracts the
+ * envelope detail ("HTTP 500: <detail>") while the sync POST records the
+ * status-prefixed body, so string equality never matches. A generic headline
+ * never matches either: two unclassifiable failures sharing it are different
+ * Details, not one incident.
+ */
+internal fun sameIncident(syncFailure: String, summaryError: String): Boolean {
+    if (syncFailure.isEmpty() || summaryError.isEmpty()) return false
+    val title = friendlyError(syncFailure).title
+    return title != GENERIC_ERROR_TITLE && title == friendlyError(summaryError).title
+}
+
+/**
+ * The sync result to keep after a summary fetch that failed with
+ * [summaryError] now succeeds (#643): "" when the recorded failure reports
+ * the same incident (it demonstrably recovered), the result untouched
+ * otherwise — a sync-only failure, a different incident, an in-flight or
+ * success result all stay for the next sync to overwrite.
+ */
+internal fun clearedSyncResult(lastResult: String, summaryError: String): String =
+    if (sameIncident(syncFailureOf(lastResult), summaryError)) "" else lastResult

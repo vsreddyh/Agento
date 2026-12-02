@@ -110,11 +110,32 @@ class SyncClient(context: Context) {
                 SyncResult(
                     success = response.isSuccessful,
                     statusCode = response.code,
-                    message = response.body?.string()?.take(500) ?: "",
+                    message = syncResultMessage(response.isSuccessful, response.code, response.body?.string()),
                 )
             }
         } catch (e: Exception) {
             SyncResult(false, null, e.message ?: e.javaClass.simpleName)
         }
     }
+}
+
+/**
+ * Message for a sync POST result (#643): the body (bounded) on success, the
+ * status-prefixed error on failure (see [syncErrorMessage]). Success keeps
+ * its old shape — the prefix would only duplicate the status the view model
+ * already stamps ("OK (200) — …").
+ */
+internal fun syncResultMessage(successful: Boolean, statusCode: Int, body: String?): String =
+    if (successful) body?.take(500) ?: "" else syncErrorMessage(statusCode, body)
+
+/**
+ * Message for a sync POST result (#643): the body (bounded) when the server
+ * sent one, else the bare status code. The status is always present — the
+ * summary GET formats failures as "HTTP <code>: <detail>", and the sync
+ * record must headline the same way, or the same incident reads as two
+ * (raw JSON envelope on POST has no status needle for the classifier).
+ */
+internal fun syncErrorMessage(statusCode: Int, body: String?): String {
+    val text = body?.take(500).orEmpty()
+    return if (text.isBlank()) "HTTP $statusCode" else "HTTP $statusCode: $text"
 }
