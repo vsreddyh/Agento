@@ -71,8 +71,12 @@ internal fun HealthScreen(
             val today = java.time.LocalDate.now(IST).toString()
             HealthApi(context).dailySummary(today).fold(
                 // Any success clears the error: a silent post-sync fetch
-                // must not leave a stale ErrorCard next to fresh cards.
-                onSuccess = { day = it; loaded = true; error = "" },
+                // must not leave a stale ErrorCard next to fresh cards. It
+                // also clears a recorded server-side sync failure (#643):
+                // the fetch reaching the server proves it is back, so the
+                // nested FAILED card must go with the top one rather than
+                // lingering until the next Sync now.
+                onSuccess = { day = it; loaded = true; error = ""; model.clearSyncError() },
                 onFailure = { e ->
                     error = e.message ?: e.javaClass.simpleName
                     loaded = true
@@ -145,30 +149,37 @@ internal fun HealthScreen(
                         MiuixText("Last sync ${formatSyncTime(sync.lastSyncAt)}")
                     else -> MiuixText("Never synced on this device.")
                 }
-                if (sync.lastResult.isNotEmpty() && sync.lastResult != "syncing…") {
+                val syncFailure = syncFailureOf(sync.lastResult)
+                if (syncFailure.isNotEmpty()) {
                     // Failures ride ErrorCard like Settings (prefix stripped,
                     // headline + next-step + Details) — except provider-side
                     // ones, which never reached the server and would
                     // otherwise headline as a server problem via the
                     // "unavailable" arm. Those name Health Connect directly.
-                    if (sync.lastResult.startsWith("FAILED")) {
-                        val stripped = sync.lastResult.removePrefix("FAILED — ").removePrefix("FAILED ")
-                        if (stripped.startsWith("Health Connect")) {
-                            MiuixText(
-                                stripped,
-                                style = MiuixTheme.textStyles.footnote2,
-                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                            )
-                        } else {
-                            ErrorCard(raw = stripped)
-                        }
-                    } else {
+                    if (isHealthConnectFailure(syncFailure)) {
                         MiuixText(
-                            sync.lastResult,
+                            syncFailure,
                             style = MiuixTheme.textStyles.footnote2,
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
+                    } else if (showNestedSyncCard(syncFailure, error)) {
+                        // One error surface (#643): while the summary error
+                        // card above is up, the same incident is already
+                        // reported with its own Retry — a second identical
+                        // card here would double-report it with no way to act.
+                        // Its Retry re-runs the sync (same gate as Sync now:
+                        // never a second run mid-sync or mid-load).
+                        ErrorCard(
+                            raw = syncFailure,
+                            onRetry = { model.syncNow() }.takeIf { !sync.syncing && !busy },
+                        )
                     }
+                } else if (sync.lastResult.isNotEmpty() && sync.lastResult != "syncing…") {
+                    MiuixText(
+                        sync.lastResult,
+                        style = MiuixTheme.textStyles.footnote2,
+                        color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    )
                 }
                 if (!sync.permissionsGranted) {
                     // Three states, three next-steps (mirroring Settings):
@@ -372,6 +383,18 @@ private fun formatHealthDay(day: String): String =
         java.time.LocalDate.parse(day.trim())
             .format(java.time.format.DateTimeFormatter.ofPattern("d MMM", java.util.Locale.ENGLISH))
     }.getOrDefault(day)
+
+/**
+ * Whether the Sync card shows its own FAILED card for [syncFailure] (already
+ * unstamped, see [syncFailureOf]) while [summaryError] is showing (#643).
+ *
+ * One error surface: while the summary card above reports the incident with
+ * its own Retry, a second identical card here would double-report it with no
+ * way to act — so it is suppressed. Provider-side failures never reach a
+ * card either way (they render as plain Health Connect text).
+ */
+internal fun showNestedSyncCard(syncFailure: String, summaryError: String): Boolean =
+    syncFailure.isNotEmpty() && !isHealthConnectFailure(syncFailure) && summaryError.isEmpty()
 
 /** One titled card on the Health page. */
 @Composable

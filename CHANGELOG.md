@@ -8,6 +8,17 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.21.6]
+- **Health: one error surface for a failed sync.** A failed sync used to
+  render the same "Server had a problem" twice — a top card with Retry plus
+  a second card nested inside the Sync card with no way to act. While the
+  summary error card is up, the nested copy is now suppressed, and the one
+  that remains carries a Retry that re-runs the sync. A successful reload
+  also clears a recorded server-side sync failure, so the nested card no
+  longer goes stale next to fresh cards once the server recovers
+  (provider-side Health Connect text is left alone — the server being back
+  says nothing about it).
+
 ## [9.21.5]
 - **Task Manager: rapid triage no longer resurrects rows.** Completing a task
   starts a silent refetch, and a second action (complete, skip, delete, reopen

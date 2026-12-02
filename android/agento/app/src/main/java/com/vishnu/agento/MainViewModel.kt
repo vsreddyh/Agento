@@ -114,6 +114,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _state.value = _state.value.copy(lastResult = "FAILED — $message")
     }
 
+    /**
+     * Clears a recorded sync failure once fresher data proves the server is
+     * back (#643): a successful summary fetch after a 5xx must not leave the
+     * old FAILED card next to fresh cards. Only server-side failures are
+     * cleared — a provider-side one (Health Connect never reached) says
+     * nothing about the server, so it stays until the next sync. Never
+     * touches an in-flight ("syncing…") or success ("OK …") result.
+     */
+    fun clearSyncError() {
+        val failure = syncFailureOf(_state.value.lastResult)
+        if (failure.isNotEmpty() && !isHealthConnectFailure(failure)) {
+            _state.value = _state.value.copy(lastResult = "")
+        }
+    }
+
     /** Guards re-entry, stamps last sync time only on success, then refreshes. */
     fun syncNow() {
         if (_state.value.syncing) return
@@ -138,3 +153,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 }
+
+/**
+ * The sync failure without the view-model stamp (#643): "" when the result
+ * is not a failure at all ("syncing…", "OK …", blank). Both stamp shapes
+ * ("FAILED — " from syncNow/onSyncError and bare "FAILED " kept for older
+ * writes) strip to the message the screens headline.
+ */
+internal fun syncFailureOf(lastResult: String): String {
+    if (!lastResult.startsWith("FAILED")) return ""
+    return lastResult.removePrefix("FAILED — ").removePrefix("FAILED ")
+}
+
+/**
+ * Provider-side sync failures never reached the server, so they must not
+ * headline as a server problem (#643): they render as plain text naming
+ * Health Connect, and a server-side recovery must not clear them.
+ */
+internal fun isHealthConnectFailure(stripped: String): Boolean =
+    stripped.startsWith("Health Connect")

@@ -542,12 +542,11 @@ internal fun SettingsScreen(
                         if (state.lastSyncAt.isNotEmpty()) {
                             HintLine("Last sync: ${formatSyncTime(state.lastSyncAt)}")
                         }
-                        if (state.lastResult.isNotEmpty() && state.lastResult != "syncing…") {
-                            if (state.lastResult.startsWith("FAILED")) {
-                                ErrorCard(raw = state.lastResult.removePrefix("FAILED — ").removePrefix("FAILED "))
-                            } else {
-                                HintLine(state.lastResult)
-                            }
+                        val syncFailure = syncFailureOf(state.lastResult)
+                        if (syncFailure.isNotEmpty()) {
+                            ErrorCard(raw = syncFailure)
+                        } else if (state.lastResult.isNotEmpty() && state.lastResult != "syncing…") {
+                            HintLine(state.lastResult)
                         }
                     }
                     SettingSection.Widget -> {
