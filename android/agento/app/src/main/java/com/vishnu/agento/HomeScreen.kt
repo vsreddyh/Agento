@@ -9,6 +9,7 @@ package com.vishnu.agento
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Menu
@@ -21,9 +22,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
+import com.patrykandpatrick.vico.compose.cartesian.layer.LineCartesianLayer
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberColumnCartesianLayer
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLayer
 import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
+import com.patrykandpatrick.vico.compose.common.Fill
+import com.patrykandpatrick.vico.compose.common.component.rememberShapeComponent
 import com.patrykandpatrick.vico.compose.cartesian.axis.rememberBottom
 import com.patrykandpatrick.vico.core.cartesian.axis.HorizontalAxis
 import com.patrykandpatrick.vico.core.cartesian.data.CartesianChartModelProducer
@@ -485,7 +489,9 @@ private fun SpendChart(values: List<Double>) {
 
 /** Weight trend over the 30-day window: one line series per contiguous
  * run (gaps break the line) with x pinned to day offsets, plus a date
- * axis so spaced-apart points keep their true time spacing. The window
+ * axis so spaced-apart points keep their true time spacing. Every entry
+ * also gets a dot (#651: one-point runs draw no segments, so isolated
+ * weigh-ins were invisible without markers). The window
  * start is passed in from the load snapshot — recomputing "today" here
  * would shift the axis off the data on a midnight rollover. */
 @Composable
@@ -503,7 +509,29 @@ private fun WeightChart(
     }
     CartesianChartHost(
         chart = rememberCartesianChart(
-            rememberLineCartesianLayer(),
+            // #651: one-point runs draw no segments, so isolated weigh-ins
+            // were invisible (Vico draws segments, not points, and no
+            // markers were configured). Dots on every entry keep the
+            // per-run gap breaks while making single-day runs visible.
+            // Line + dots share the theme primary so the series stays one
+            // color in light and dark mode.
+            rememberLineCartesianLayer(
+                lineProvider = LineCartesianLayer.LineProvider.series(
+                    LineCartesianLayer.rememberLine(
+                        fill = LineCartesianLayer.LineFill.single(
+                            Fill(MaterialTheme.colorScheme.primary),
+                        ),
+                        pointProvider = LineCartesianLayer.PointProvider.single(
+                            LineCartesianLayer.Point(
+                                rememberShapeComponent(
+                                    Fill(MaterialTheme.colorScheme.primary),
+                                    CircleShape,
+                                ),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
             bottomAxis = HorizontalAxis.rememberBottom(
                 valueFormatter = CartesianValueFormatter { _, x, _ ->
                     // Round to the nearest day and leave out-of-range
