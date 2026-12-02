@@ -8,6 +8,15 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.21.7]
+- **App fix: every Miuix dialog no longer crashes on open (#650).**
+  `OverlayDialog` installs a predictive-back handler that needs a
+  `NavigationEventDispatcherOwner`; `activity-compose` 1.9.3 predates the
+  version that installs one, so opening any dialog (Projects new/edit/
+  delete, Money log/edit/budgets/categories, Tasks, Task Manager,
+  Storage) killed the process. Bumped to 1.12.4, which provides the
+  owner — no app code changes.
+
 ## [9.21.6]
 - **Health: one error surface per incident for a failed sync.** A failed sync
   used to render the same "Server had a problem" twice — a top card with

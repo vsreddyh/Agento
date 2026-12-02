@@ -119,7 +119,11 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(composeBom)
 
-    implementation("androidx.activity:activity-compose:1.9.3")
+    // #650: 1.12+ — ComponentActivity/ComponentDialog implement
+    // NavigationEventDispatcherOwner. Miuix OverlayDialog installs a
+    // NavigationBackHandler unconditionally; on 1.9.3 no view-tree owner
+    // exists so every dialog crashed on open. Must stay >= 1.12.
+    implementation("androidx.activity:activity-compose:1.12.4")
     implementation("androidx.compose.material3:material3")
     // Icon versions come from the BOM (1.7.8 in this BOM line — verified in
     // the published BOM pom, which still manages both artifacts). Core holds
