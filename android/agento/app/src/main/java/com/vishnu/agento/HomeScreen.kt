@@ -7,6 +7,7 @@ package com.vishnu.agento
  * surface). A stale section reads as stale (error card), never as empty.
  */
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import android.graphics.Path
 import androidx.compose.foundation.rememberScrollState
@@ -18,20 +19,26 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.patrykandpatrick.vico.compose.cartesian.CartesianChartHost
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberColumnCartesianLayer
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLine
 import com.patrykandpatrick.vico.compose.cartesian.layer.rememberLineCartesianLayer
+import com.patrykandpatrick.vico.compose.cartesian.VicoScrollState
 import com.patrykandpatrick.vico.compose.cartesian.rememberCartesianChart
+import com.patrykandpatrick.vico.compose.cartesian.rememberVicoScrollState
 import com.patrykandpatrick.vico.compose.common.component.rememberShapeComponent
 import com.patrykandpatrick.vico.core.cartesian.layer.LineCartesianLayer
 import com.patrykandpatrick.vico.core.common.Fill
 import com.patrykandpatrick.vico.core.common.shape.Shape
 import com.patrykandpatrick.vico.compose.cartesian.axis.rememberBottom
+import com.patrykandpatrick.vico.core.cartesian.Scroll
 import com.patrykandpatrick.vico.core.cartesian.axis.HorizontalAxis
 import com.patrykandpatrick.vico.core.cartesian.data.CartesianChartModelProducer
 import com.patrykandpatrick.vico.core.cartesian.data.CartesianValueFormatter
@@ -483,11 +490,75 @@ private fun SpendChart(values: List<Double>) {
             columnSeries { series(values) }
         }
     }
-    CartesianChartHost(
-        chart = rememberCartesianChart(rememberColumnCartesianLayer()),
-        modelProducer = producer,
-        modifier = Modifier.fillMaxWidth().height(160.dp),
-    )
+    ScrollHintChart {
+        CartesianChartHost(
+            chart = rememberCartesianChart(rememberColumnCartesianLayer()),
+            modelProducer = producer,
+            scrollState = it,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
+}
+
+/** #652: the column charts keep Vico's sideways-scrollable columns, so a
+ * glance shows only a slice of the window with nothing saying it scrolls.
+ * Edge fades over the card surface say more bars sit off-screen in each
+ * direction. Both are gated on the chart's own scroll state (value and max
+ * are snapshot state, so hints recompose on scroll and on layout): the
+ * leading fade shows only past the start, the trailing one only before
+ * the end, and neither shows when everything fits (wide viewport). The
+ * chart lands on the newest bars: bare initialScroll cannot do it (the
+ * producer is still empty on first layout, so End resolves to 0 and locks
+ * — 2.5.2 applies initialScroll exactly once), so a one-shot effect drives
+ * an explicit scroll to End once layout reports a real max. Overlays take
+ * no input, so swipes still reach the chart. Fades to
+ * the Miuix card container, matching HomeCard's default colors. */
+@Composable
+private fun ScrollHintChart(
+    height: Dp = 160.dp,
+    content: @Composable BoxScope.(VicoScrollState) -> Unit,
+) {
+    val scrollState = rememberVicoScrollState(initialScroll = Scroll.Absolute.End)
+    // One-shot newest-first landing (see KDoc): re-fires only if the max
+    // itself changes later, never on plain scrolls.
+    var landedAtEnd by remember { mutableStateOf(false) }
+    LaunchedEffect(scrollState.maxValue) {
+        if (!landedAtEnd && scrollState.maxValue > 0f) {
+            landedAtEnd = true
+            scrollState.scroll(Scroll.Absolute.End)
+        }
+    }
+    Box(modifier = Modifier.fillMaxWidth().height(height)) {
+        content(scrollState)
+        if (scrollState.value > 0f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(28.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            0f to MiuixTheme.colorScheme.surfaceContainer,
+                            1f to Color.Transparent,
+                        ),
+                    ),
+            )
+        }
+        if (scrollState.value < scrollState.maxValue) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(28.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            0f to Color.Transparent,
+                            1f to MiuixTheme.colorScheme.surfaceContainer,
+                        ),
+                    ),
+            )
+        }
+    }
 }
 
 /** Weight trend over the 30-day window: one line series per contiguous
@@ -574,9 +645,12 @@ private fun CompletionsChart(values: List<Double>) {
             columnSeries { series(values) }
         }
     }
-    CartesianChartHost(
-        chart = rememberCartesianChart(rememberColumnCartesianLayer()),
-        modelProducer = producer,
-        modifier = Modifier.fillMaxWidth().height(120.dp),
-    )
+    ScrollHintChart(height = 120.dp) {
+        CartesianChartHost(
+            chart = rememberCartesianChart(rememberColumnCartesianLayer()),
+            modelProducer = producer,
+            scrollState = it,
+            modifier = Modifier.fillMaxSize(),
+        )
+    }
 }

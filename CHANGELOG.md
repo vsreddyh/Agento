@@ -8,6 +8,13 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.21.9]
+- **Home: scrollable charts now say they scroll (#652).**
+  The 30-day spend and 7-day completions charts keep their swipeable
+  columns, but now open on the newest bars with an edge fade hinting at
+  more bars in that direction (the hint hides once an edge is reached),
+  instead of reading as a truncated chart.
+
 ## [9.21.8]
 - **Home: weight trend no longer blank for non-daily weigh-ins (#651).**
   Gaps still break the line (one series per contiguous run), but every
