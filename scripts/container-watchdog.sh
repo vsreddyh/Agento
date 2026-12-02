@@ -82,10 +82,24 @@ log() {
 # recreate <service> <container-or-empty> <reason> — drop the (possibly
 # stale) record, then let compose bring exactly this service back. `up -d`
 # alone would keep a stale-"running" record (config unchanged), so the
-# `rm -f` first is the whole fix, not belt and braces.
+# `rm -f` first is the whole fix, not belt and braces. Before the record
+# goes, its last words are preserved in the log: exit code, OOM flag and
+# daemon error plus a bounded log tail — `rm -f` destroys all three, so
+# this happens here, once, for every recreate path (not just the exited
+# one, where the evidence is most obviously needed).
 recreate() {
-    local svc="$1" name="$2" reason="$3"
+    local svc="$1" name="$2" reason="$3" detail
     if [[ -n "$name" ]]; then
+        # Preserve the triage signal before the record is destroyed (#644):
+        # exit code, OOM flag and daemon error distinguish a crash from a
+        # silent death, and a bounded log tail keeps the last words.
+        # `podman rm -f` destroys all three, so this happens here, once,
+        # for every recreate path — not just the exited one, where the
+        # evidence is most obviously needed.
+        detail="$(inspect_field "$name" 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}')"
+        log "$svc ($name): last words before recreate:"
+        podman_or_sudo logs --tail 30 "$name" 2>/dev/null | head -c 4000 >>"$LOG_FILE" 2>&1 || true
+        reason="$reason${detail:+, $detail}"
         log "$svc ($name): $reason — recreating"
         podman_or_sudo rm -f "$name" >/dev/null 2>&1 || true
     else
@@ -207,14 +221,9 @@ check_service() {
         # anomaly. No live siblings means the whole stack is down on
         # purpose — hands off as well.
         if sibling_live "$svc"; then
-            # Preserve the triage signal before the record goes away (#644):
-            # exit code + OOM flag + daemon error distinguish a crash from
-            # a silent death, and a bounded log tail keeps the last words —
-            # `podman rm -f` destroys all three.
-            detail="$(inspect_field "$name" 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}')"
-            log "$svc ($name): last words before recreate:"
-            podman_or_sudo logs --tail 30 "$name" 2>/dev/null | head -c 4000 >>"$LOG_FILE" 2>&1 || true
-            recreate "$svc" "$name" "not running (status $status${detail:+, $detail})"
+            # Evidence (exit code, log tail) is preserved inside recreate(),
+            # which runs for every path with a record to lose.
+            recreate "$svc" "$name" "not running (status $status)"
             return $?
         fi
         return 0
@@ -292,13 +301,20 @@ check() {
         else
             cur=down
         fi
-        # First run only establishes the baseline silently; only a change
-        # between two known states is news.
-        if [[ -n "$prev" && "$prev" != "$cur" ]]; then
+        # Down transitions log once (steady states stay quiet) so a dual
+        # crash is diagnosable instead of silent; a first run that finds
+        # the stack down also logs, rather than establishing a silent
+        # baseline for an outage. A down transition while podman itself is
+        # unreachable says so explicitly — a sudo failure reads the same
+        # as down to discovery, but the operator needs to tell a stopped
+        # stack from a broken one.
+        if [[ "$prev" != "$cur" && (-n "$prev" || "$cur" == "down") ]]; then
             if [[ "$cur" == "up" ]]; then
                 log "stack live again — resuming checks"
-            else
+            elif _podman_store_alive; then
                 log "no live services — leaving the stack alone until one returns"
+            else
+                log "podman unreachable (dead socket? sudo without NOPASSWD?) — cannot check; will retry"
             fi
         fi
         printf '%s\n' "$cur" >"$STATE_FILE"

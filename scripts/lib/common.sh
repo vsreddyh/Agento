@@ -145,6 +145,21 @@ _podman_pick_store() {
     fi
 }
 
+# _podman_store_alive — does the resolved store actually answer right
+# now? Used to tell "stack down" apart from "cannot see anything" in the
+# down-transition log: a sudo failure reads the same as down to
+# discovery, but the operator needs to tell a stopped stack from a broken
+# one. Mirrors podman_or_sudo's transport exactly (including the tty
+# rule), so it can never disagree with what discovery just did.
+_podman_store_alive() {
+    _podman_pick_store
+    if [[ "$_PODMAN_STORE" == sudo ]]; then
+        _sudo podman info &>/dev/null
+    else
+        podman info &>/dev/null
+    fi
+}
+
 # podman_or_sudo — podman against the single store this checkout's stack
 # lives in. Plain `podman` when the user socket answers, `sudo podman`
 # when only the system socket does (fresh installs without a user socket —
