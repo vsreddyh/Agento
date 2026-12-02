@@ -145,18 +145,24 @@ T3/opencode talks directly to OpenCode Go (`https://opencode.ai/zen/go/v1`) usin
 
 ## Stack Lifecycle (Podman)
 
-All container management is orchestrated through [`scripts/hermes.sh`](scripts/hermes.sh), backed by [`docker/docker-compose.yml`](docker/docker-compose.yml). Run the commands through the script, not the parenthesised spellings: the script's `podman_compose()` wrapper adds `--env-file .env -f docker/docker-compose.yml` from the repo root, and the bare `podman-compose` spellings below fail everywhere without those flags.
+All container management is orchestrated through [`scripts/hermes.sh`](scripts/hermes.sh), backed by [`docker/docker-compose.yml`](docker/docker-compose.yml). Run the commands through the script, not the parenthesised spellings: the script's `podman_compose()` wrapper adds `--env-file .env -f docker/docker-compose.yml` from the repo root, and the bare `podman-compose` spellings below fail wherever secrets are interpolated (`up`/`build`) without those flags — read-only ones (`down`/`ps`) work as written.
 
 ### `init`
 1. Verifies host dependencies (podman, compose, python3, curl, cron) and installs missing requirements.
 2. Builds the `health-api` and `retention` images.
 3. Initializes root `.env` from `.env.example` if not already present.
-4. Installs the daily data retention cron job (runs daily at 03:00) and the sysmon sampler.
+4. Installs the daily data retention cron job (runs daily at 03:00), the sysmon sampler, and the container watchdog (every minute).
 5. Installs the Google Workspace/Gmail MCP server into `.workspace-mcp/venv` (`./scripts/build-workspace-mcp.sh`). A failure warns instead of aborting — the container stack does not need it.
+
+### `container-watchdog` (every minute, via cron)
+
+Podman can report a dead container as `Up (healthy)` (#644): when the process exits and conmon dies with it, no exit file is written, `restart: unless-stopped` is never evaluated, and the health check fails forever against a container that no longer exists. [`scripts/container-watchdog.sh`](scripts/container-watchdog.sh) `check` runs every minute and force-recreates a long-running service (`health-api`, `proxy` — the one-shot `retention` job is excluded) whose record is wrong: running but `podman exec`-refused *twice* a few seconds apart (process gone — one refusal never recreates), health non-healthy past the failing-streak bar (*starting* containers are always hands-off while booting, as is a running container with no health data at all — `none`, whose only liveness check is the exec probe above), or exited/missing while a sibling service still runs (a bare `podman stop` leaves an exited record; `hermes.sh stop`/`clean` remove everything and read as intentionally down — as does a fully stopped stack where records remain but no sibling is genuinely up, e.g. stopping both services for maintenance). Recreate is `podman rm -f <name>` + `podman-compose --env-file .env -f docker/docker-compose.yml up -d <service>` from the repo root (exit code, OOM flag and daemon error plus a bounded log tail are written to the log first, on every recreate path — `rm -f` destroys all of them) (the `podman_compose()` wrapper in [`scripts/lib/common.sh`](scripts/lib/common.sh) supplies those flags — without `--env-file`, compose reads `.env` from `docker/` and every secret falls back empty): plain `up -d` keeps a stale-"running" record, so the record has to go first. Findings land in `run/container-watchdog.log`; a healthy run is silent, as is a steady down state — only the transitions log. A first run that finds the stack down logs too (no silent baseline for an outage), and a down transition while podman itself is unreachable logs its own line (`podman unreachable …`) instead of the down one, so a sudo failure never masquerades as a deliberate stop. Retries continue on later runs only while a sibling service is still live; with no live service the watchdog stands down entirely, so a persistently failing `up -d` (bad `.env`, pull failure, full disk) needs a manual `hermes.sh restart` — nothing pages, so the `RECREATE FAILED` line in the log is the signal. The watchdog only recreates containers it can see: with podman itself down or unreachable there is nothing to act on (it never starts podman), and the down-transition line is the record. Both services are expected to be always up: a lone `podman stop` is recreated within a minute by design — hold one service still with `podman pause` (pausing exempts only that service; the other still heals beside it), or take the whole stack down with `hermes.sh stop` for maintenance. Discovery and mutation agree on one store per run: the picker prefers the store that actually holds this checkout's (verified) containers, so a working-but-empty user socket does not shadow a root-owned stack — only when neither store has anything does the socket decide. `sudo` runs non-interactively (`-n`), so cron never blocks on a password prompt; a root-owned stack therefore needs NOPASSWD for those commands (or a user socket that answers, since *some* socket must).
+
+The cron installs on `hermes.sh init` (or immediately via `scripts/container-watchdog.sh install`) — `start`/`restart` never install it, so existing hosts need one of those two before the watchdog is live.
 
 ### `start`
 1. Starts the compose stack in detached mode, rebuilding changed layers and
-   recreating containers: `podman-compose -f docker/docker-compose.yml up -d --build --force-recreate`
+   recreating containers: `podman-compose --env-file .env -f docker/docker-compose.yml up -d --build --force-recreate`
    (skipped build with `NO_BUILD=1`; `PI_NO_BUILD` / `HERMES_NO_BUILD` are honoured as legacy names). Without `--force-recreate` a rebuild silently keeps the OLD container running.
 2. Runs an initial retention check using [`scripts/retention.sh`](scripts/retention.sh).
 
@@ -164,15 +170,15 @@ All container management is orchestrated through [`scripts/hermes.sh`](scripts/h
 Gracefully halts running containers: `podman-compose -f docker/docker-compose.yml down`.
 
 ### `restart`
-Rebuilds changed layers and recreates containers in place (`up -d --build
+Rebuilds changed layers and recreates containers in place (`podman-compose --env-file .env -f docker/docker-compose.yml up -d --build
 --force-recreate`) — not a stop-then-start (no `down`; containers are never
-removed, just recreated).
+removed, just recreated). Like `start`, the flags matter: without `--env-file`, secrets silently fall back empty.
 
 ### `status`
 Displays container states and published ports via `podman-compose -f docker/docker-compose.yml ps`.
 
 ### `clean` (Destructive)
-Stops containers, wipes volumes (`down -v`), removes `run/`, and removes the retention and sysmon crontab entries. **Never touches remote MongoDB** and never deletes a tracked file; the root `.env` is never touched either.
+Stops containers, wipes volumes (`down -v`), removes `run/`, and removes the retention, sysmon and container-watchdog crontab entries. **Never touches remote MongoDB** and never deletes a tracked file; the root `.env` is never touched either.
 
 ---
 
@@ -301,7 +307,7 @@ curl http://<host>:8080/api/tasks/changes -H "Authorization: Bearer <PASSWORD>"
 There is no local MongoDB service — every environment (dev included) uses the Atlas `MONGODB_URI`. Isolate development by pointing `MONGODB_URI`/`MONGODB_DB` at a separate throwaway database, but mind **which direction wins**, because it differs per entry point:
 
 - **MCP servers** (`scripts/mcp-run.sh`, `scripts/workspace-mcp.sh`) load with `load_root_env_fill`: a value already **exported** in the environment wins over the file. So `export MONGODB_DB=agento_dev` in the shell that starts T3 redirects the agent.
-- **Compose and the orchestrator scripts** (`scripts/hermes.sh`, `scripts/retention.sh`, `scripts/sysmon.sh`) load with `load_root_env`, where the **file wins**. Exporting a throwaway `MONGODB_URI` there does nothing — edit `.env` (or point a separate checkout at a separate `.env`).
+- **Compose and the orchestrator scripts** (`scripts/hermes.sh`, `scripts/retention.sh`, `scripts/sysmon.sh`, `scripts/container-watchdog.sh`) load with `load_root_env`, where the **file wins**. Exporting a throwaway `MONGODB_URI` there does nothing — edit `.env` (or point a separate checkout at a separate `.env`).
 
 ---
 

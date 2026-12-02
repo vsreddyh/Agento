@@ -8,6 +8,13 @@ set -euo pipefail
 # (CPU% is measured as a 1s delta inside the call, so each cron run is
 # self-contained — no state between runs.)
 #
+# It also appends one line per long-running compose service to
+# run/sysmon/containers-YYYY-MM-DD.tsv with
+#   epoch  service  running  health  streak
+# (running 0/1; health healthy/unhealthy/starting/none/missing; a missing
+# container records running=0, health=missing, streak=-1) — #644: a dead
+# upstream shows up as a sample instead of only as an app-side 502.
+#
 # `report [YYYY-MM-DD]` prints current / avg / min / max / p95 for each
 # metric from that day's samples (default: today).
 #
@@ -28,6 +35,14 @@ command -v info >/dev/null 2>&1 || info() { echo -e "\033[0;32m[INFO]\033[0m  $*
 sample() {
     local cpu load1 now mem_pct swap_pct disk_pct
     local pre_total pre_idle post_total post_idle dtotal didle
+
+    # One store decision for the whole sample: probe for the store holding
+    # our containers first, then fall back to the socket. Without this,
+    # concurrent sysmon/container-watchdog runs could read different stores
+    # for the same minute.
+    # shellcheck disable=SC2086
+    _podman_probe_store $CONTAINER_SERVICES || true
+    _podman_pick_store
 
     load1="$(cut -d' ' -f1 /proc/loadavg)"
 
@@ -69,7 +84,45 @@ sample() {
     {
         flock -n 9 || { warn "sysmon sample already in progress — skipping."; return 0; }
         printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$now" "$cpu" "$load1" "$mem_pct" "$swap_pct" "$disk_pct" >> "$TSV_DIR/$(date +%F).tsv"
+        sample_containers "$now"
     } 9>"$TSV_DIR/.lock"
+}
+
+# ── Container health rows ────────────────────────────────
+# One row per long-running compose service per sample, in a SEPARATE day
+# file (`containers-YYYY-MM-DD.tsv`: `epoch service running health
+# streak`) — the main TSV's 6-column contract feeds `report`'s parser,
+# which skips anything else, so container columns must never ride along
+# (#644: a dead upstream shows up here as a sample, not just as an app
+# 502). Missing container: running=0, health=missing, streak=-1.
+CONTAINER_SERVICES="health-api proxy"
+
+container_state() {
+    local svc="$1" name running health streak
+    # Shared resolver + health reader (lib/common.sh); `|| true` so a dead
+    # socket degrades to "missing" instead of aborting the sample under
+    # `set -o pipefail`.
+    name="$(compose_container_for "$svc" || true)"
+    if [[ -z "$name" ]]; then
+        printf '0 missing -1\n'
+        return 0
+    fi
+    running="$(inspect_field "$name" '{{.State.Running}}')"
+    [[ "$running" == "true" ]] && running=1 || running=0
+    read -r health streak < <(health_of "$name"; echo) || true
+    printf '%s %s %s\n' "$running" "${health:-none}" "${streak:-0}"
+}
+
+sample_containers() {
+    local now="$1" svc running health streak
+    command -v podman >/dev/null 2>&1 || return 0
+    for svc in $CONTAINER_SERVICES; do
+        read -r running health streak < <(container_state "$svc"; echo) || true
+        running="${running:-0}"
+        health="${health:-missing}"
+        streak="${streak:--1}"
+        printf '%s\t%s\t%s\t%s\t%s\n' "$now" "$svc" "$running" "$health" "$streak" >> "$TSV_DIR/containers-$(date +%F).tsv"
+    done
 }
 
 # ── Stats for one day's file ───────────────────────────
@@ -79,9 +132,9 @@ stats() {
     [[ -f "$f" ]] || { warn "no samples for $date ($f)"; exit 1; }
 
     local body
-    body="$(python3 - "$f" "$date" <<'PY'
+    body="$(python3 - "$f" "$date" "$TSV_DIR/containers-$date.tsv" <<'PY'
 import statistics, sys
-f, date = sys.argv[1], sys.argv[2]
+f, date, cfile = sys.argv[1], sys.argv[2], sys.argv[3]
 rows = []
 for line in open(f):
     parts = line.rstrip("\n").split("\t")
@@ -100,6 +153,31 @@ for i, label in enumerate(labels, start=1):
     avg = statistics.fmean(col)
     p95 = sorted(col)[int(0.95 * (len(col) - 1))]
     lines.append(f"{label:<8}{cur[i]:>8.1f}{avg:>8.1f}{min(col):>8.1f}{max(col):>8.1f}{p95:>8.1f}")
+# Container health (#644): last sample per service plus how many of today's
+# samples were not healthy — a dead upstream shows up here as a count, not
+# just as an app-side 502. Absent file (pre-upgrade days) skips silently.
+try:
+    crows = {}
+    with open(cfile) as fh:
+        for line in fh:
+            parts = line.rstrip("\n").split("\t")
+            if len(parts) == 5:
+                crows[parts[1]] = parts
+    if crows:
+        # bad = samples needing attention, not samples the watchdog would
+        # act on: "unhealthy" (or a stopped container) wants a look, and so
+        # does "none"/"missing" (no health data — rare, both services define
+        # healthchecks). The watchdog deliberately leaves running/none alone
+        # (no failing signal; the exec probe is its only check there).
+        lines += ["", "containers (last sample + non-healthy samples today):"]
+        with open(cfile) as fh:
+            allrows = [l.rstrip("\n").split("\t") for l in fh]
+        for svc in sorted(crows):
+            last = crows[svc]
+            bad = sum(1 for r in allrows if len(r) == 5 and r[1] == svc and r[3] != "healthy")
+            lines.append(f"{svc:<12}running={last[2]} health={last[3]} streak={last[4]} bad={bad}")
+except FileNotFoundError:
+    pass
 print("\n".join(lines))
 PY
 )"

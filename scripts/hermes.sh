@@ -39,7 +39,7 @@ usage() {
 Usage: $(basename "$0") <command>
 
 Commands:
-  init       Build images, seed the root .env, set up host tools (curl, podman, python, cron), install the Gmail MCP server and retention cron
+  init       Build images, seed the root .env, set up host tools (curl, podman, python, cron), install the Gmail MCP server, retention cron, sysmon sampler and container watchdog
   start      Start the whole container stack (health-api, proxy, retention)
   stop       Stop the container stack
   restart    Recreate containers in place (up --build --force-recreate)
@@ -258,6 +258,7 @@ cmd_init() {
 
     install_retention_cron
     bash "$SCRIPTS_DIR/sysmon.sh" install || true
+    bash "$SCRIPTS_DIR/container-watchdog.sh" install || true
 
     echo
     info "Initialization complete."
@@ -343,7 +344,7 @@ cmd_status() {
 # ────────────────────────────────────────────────────────────
 cmd_clean() {
     echo -e "${RED}This wipes:${NC}"
-    echo "  - the retention cron entry and the every-minute sysmon sampler"
+    echo "  - the retention cron entry, the every-minute sysmon sampler and the container watchdog"
     echo "  - container volumes and containers"
     echo "  - run/ (logs and sampled metrics)"
     echo -e "${RED}Remote MongoDB is NOT touched, and no tracked file is deleted.${NC}"
@@ -358,6 +359,7 @@ cmd_clean() {
 
     remove_retention_cron
     bash "$SCRIPTS_DIR/sysmon.sh" remove || true
+    bash "$SCRIPTS_DIR/container-watchdog.sh" remove || true
     rm -rf "$RUN_DIR"
     info "run/ removed."
 

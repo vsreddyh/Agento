@@ -12,15 +12,19 @@
 package main
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"runtime/debug"
 	"strings"
 	syncpkg "sync"
+	"syscall"
 	"time"
 
 	"agento/internal/crashlog"
@@ -142,6 +146,40 @@ func recoverCrash(next http.Handler) http.Handler {
 }
 
 func main() {
+	srv := newServer()
+	// A second signal while draining exits immediately: a wedged drain
+	// must not hold the container past podman's stop grace into SIGKILL.
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		sig := <-sigCh
+		log.Printf("received signal %s — draining in-flight requests", sig)
+		cancel()
+		sig = <-sigCh
+		// 143 is the 128+SIGTERM convention: killed by signal, not a crash
+		// (exit 1 is an error). The thing #644 is trying to distinguish.
+		log.Printf("received second signal %s — exiting immediately", sig)
+		os.Exit(143)
+	}()
+	log.Print("health-api listening on :8000")
+	if err := serve(ctx, srv, shutdownTimeout); err != nil {
+		log.Fatal(err)
+	}
+}
+
+// shutdownTimeout bounds the drain on SIGTERM/SIGINT (#644): inside the
+// default 10s stop grace (host-configurable — a shorter grace SIGKILLs past
+// this), so the "shutdown complete" line below normally lands in the
+// container output instead of the exit going unexplained. The forced
+// (second-signal) and failed-drain paths log their own reason instead.
+const shutdownTimeout = 5 * time.Second
+
+// newServer builds the production listener. Split from main so the signal
+// wiring above reads as wiring, not config.
+func newServer() *http.Server {
 	mux := http.NewServeMux()
 	registerHealth(mux)
 	registerFiles(mux)
@@ -150,7 +188,7 @@ func main() {
 	// #584 TEMP-REMOVE (∃-Mail): registerReports(mux)
 	registerMoney(mux)
 	startProjectSnoozeTicker()
-	// Rate limiting wraps everything, and lives here because main is the only place
+	// Rate limiting wraps everything, and lives here because this is the only place
 	// that knows the whole handler set (#176). The API is network-reachable and
 	// authed by shared password(s), so without a counter a stuck client retrying in
 	// a loop — or anyone holding that password — is an unbounded write load on a
@@ -163,7 +201,7 @@ func main() {
 	// Timeouts, for the same "one choke point" reason. A slow client on a read must
 	// not hold a connection open indefinitely, and without these a handler that
 	// blocks keeps its goroutine forever.
-	srv := &http.Server{
+	return &http.Server{
 		Addr:              ":8000",
 		Handler:           h,
 		ReadHeaderTimeout: 10 * time.Second,
@@ -179,8 +217,32 @@ func main() {
 		// it. The per-handler read budget above covers the abuse case (a stalled
 		// request body) without touching the response.
 	}
-	log.Print("health-api listening on :8000")
-	if err := srv.ListenAndServe(); err != nil {
-		log.Fatal(err)
+}
+
+// serve runs srv until ctx is done, then drains in-flight requests under
+// timeout before returning (#644). Before this, main called
+// ListenAndServe directly with no signal handling, so a SIGTERM was a
+// silent kill — nothing distinguished it from a crash in the container
+// output, and the 03:45:51 exit class stayed unexplained.
+func serve(ctx context.Context, srv *http.Server, timeout time.Duration) error {
+	errCh := make(chan error, 1)
+	go func() { errCh <- srv.ListenAndServe() }()
+	select {
+	case <-ctx.Done():
+		log.Printf("shutdown requested (%v) — draining with a %s deadline", ctx.Err(), timeout)
+		stop, cancel := context.WithTimeout(context.Background(), timeout)
+		defer cancel()
+		if err := srv.Shutdown(stop); err != nil {
+			return fmt.Errorf("shutdown: %w", err)
+		}
+		// ListenAndServe reports ErrServerClosed on a clean Shutdown;
+		// anything else is the real failure underneath.
+		if err := <-errCh; err != nil && !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+		log.Print("shutdown complete — exiting")
+		return nil
+	case err := <-errCh:
+		return err
 	}
 }

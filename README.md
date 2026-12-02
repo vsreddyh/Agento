@@ -121,22 +121,22 @@ podman-compose --env-file .env -f docker/docker-compose.yml logs -f health-api  
 
 ## Management CLI
 
-`scripts/hermes.sh` is the single entry-point orchestrator — run the commands, not the parenthesised spellings, which are what the script's `podman_compose()` wrapper executes (it supplies `--env-file .env -f docker/docker-compose.yml` from the repo root; bare `podman-compose` fails everywhere without them):
+`scripts/hermes.sh` is the single entry-point orchestrator — run the commands, not the parenthesised spellings, which are what the script's `podman_compose()` wrapper executes (it supplies `--env-file .env -f docker/docker-compose.yml` from the repo root; bare `podman-compose` fails wherever secrets are interpolated — `up`/`build` — without them, while read-only `ps`/`down` work as written):
 
 | Command | Action |
 |---|---|
 | `./scripts/hermes.sh init` | Self-installs host deps (curl, podman + compose, python3, cron), builds images, creates the exports dir, sets up cron. Container harness only — never installs the opencode CLI. |
-| `./scripts/hermes.sh start` | Starts all services (`podman-compose up -d --build --force-recreate`, plain `up -d` with `NO_BUILD=1`) and runs retention once. |
+| `./scripts/hermes.sh start` | Starts all services (`podman-compose --env-file .env -f docker/docker-compose.yml up -d --build --force-recreate`, plain `up -d` with `NO_BUILD=1`) and runs retention once. |
 | `./scripts/hermes.sh stop` | Shuts down the stack (`podman-compose down`). |
-| `./scripts/hermes.sh restart` | Rebuilds changed layers and recreates containers in place (`up -d --build --force-recreate`) — not a stop-then-start. |
+| `./scripts/hermes.sh restart` | Rebuilds changed layers and recreates containers in place (`podman-compose --env-file .env -f docker/docker-compose.yml up -d --build --force-recreate`) — not a stop-then-start. |
 | `./scripts/hermes.sh status` | Displays container health and published ports (`podman-compose ps`). |
-| `./scripts/hermes.sh clean` | **Destructive.** Wipes containers, volumes, `run/`, and the retention/sysmon cron entries. Remote MongoDB and every tracked file are untouched. |
+| `./scripts/hermes.sh clean` | **Destructive.** Wipes containers, volumes, `run/`, and the retention/sysmon/container-watchdog cron entries. Remote MongoDB and every tracked file are untouched. |
 
 ---
 
 ## Development Mode
 
-All services read the same root `.env`, so a dev checkout just points `MONGODB_URI` at a separate Atlas database (or a throwaway `MONGODB_DB` name) — no local MongoDB container, no profile switching. Which direction wins depends on the entry point: an **exported** value beats `.env` for the MCP servers, while `./scripts/hermes.sh` / `./scripts/retention.sh` / `./scripts/sysmon.sh` let `.env` win — [documentation.md → Development Mode Isolation](documentation.md#development-mode-isolation).
+All services read the same root `.env`, so a dev checkout just points `MONGODB_URI` at a separate Atlas database (or a throwaway `MONGODB_DB` name) — no local MongoDB container, no profile switching. Which direction wins depends on the entry point: an **exported** value beats `.env` for the MCP servers, while `./scripts/hermes.sh` / `./scripts/retention.sh` / `./scripts/sysmon.sh` / `./scripts/container-watchdog.sh` let `.env` win — [documentation.md → Development Mode Isolation](documentation.md#development-mode-isolation).
 
 ---
 
@@ -232,6 +232,7 @@ Data lifecycle is governed by the `retention` Go binary (`cmd/retention/main.go`
 └── scripts/
     ├── hermes.sh            # Main orchestration CLI
     ├── retention.sh         # Retention execution wrapper
+    ├── container-watchdog.sh  # Recreates stale containers (podman says Up, process gone)
     ├── build-mcps.sh        # Builds the kept MCP binaries into bin/
     ├── build-workspace-mcp.sh  # Installs the Gmail MCP server into .workspace-mcp/venv
     ├── workspace-mcp.sh        # Launches it (Gmail: read + label changes) for opencode.json

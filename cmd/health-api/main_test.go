@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestHealth(t *testing.T) {
@@ -595,5 +598,127 @@ func TestProjectMoveGuard(t *testing.T) {
 		if w.Code != http.StatusUnprocessableEntity {
 			t.Fatalf("move route %s: got %d (%s)", target, w.Code, w.Body.String())
 		}
+	}
+}
+
+// loopbackAddr reserves a loopback port and returns it for a test server to
+// bind. The close-then-rebind window is microseconds on loopback; the
+// dial-poll below fails loudly instead of hanging if the port is stolen.
+func loopbackAddr(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve loopback port: %v", err)
+	}
+	addr := ln.Addr().String()
+	if err := ln.Close(); err != nil {
+		t.Fatalf("release loopback port: %v", err)
+	}
+	return addr
+}
+
+// waitServing polls until something answers on addr or the timeout hits —
+// cancelling before the listener exists would prove nothing about the drain.
+func waitServing(t *testing.T, addr string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		conn, err := net.DialTimeout("tcp", addr, 100*time.Millisecond)
+		if err == nil {
+			conn.Close()
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("server never came up on %s: %v", addr, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// Cancelling the context drains a serving server and reports nil (#644):
+// the container log carries "shutdown complete" instead of a silent kill.
+func TestServeShutdownOnCancel(t *testing.T) {
+	addr := loopbackAddr(t)
+	srv := &http.Server{
+		Addr:    addr,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, srv, 5*time.Second) }()
+	waitServing(t, addr)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("shutdown: got %v, want nil", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("shutdown: serve did not return")
+	}
+	// Drained means closed: new connections are refused.
+	if conn, err := net.DialTimeout("tcp", addr, 200*time.Millisecond); err == nil {
+		conn.Close()
+		t.Fatalf("server still accepting on %s after shutdown", addr)
+	}
+}
+
+// A listener that can never bind fails fast with the bind error (#644),
+// not with a shutdown-shaped nil.
+func TestServeReturnsListenError(t *testing.T) {
+	srv := &http.Server{
+		Addr:    "127.0.0.1:99999",
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}),
+	}
+	done := make(chan error, 1)
+	go func() { done <- serve(context.Background(), srv, 50*time.Millisecond) }()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("bad listen addr: got nil, want bind error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("bad listen addr: serve did not return")
+	}
+}
+
+// An in-flight request outliving the drain deadline fails the shutdown
+// (#644): the caller sees the deadline instead of hanging, and a second
+// signal (the main-loop escape hatch) is never needed for this path.
+func TestServeShutdownTimeout(t *testing.T) {
+	addr := loopbackAddr(t)
+	entered := make(chan struct{})
+	srv := &http.Server{
+		Addr: addr,
+		Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			close(entered)
+			// Block until the test's Close below tears the conn down —
+			// Shutdown's deadline must fire first.
+			<-r.Context().Done()
+		}),
+	}
+	defer srv.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- serve(ctx, srv, 100*time.Millisecond) }()
+	waitServing(t, addr)
+	// One live request, then cancel: Shutdown waits for it past the
+	// 100ms deadline and must report that instead of nil.
+	go func() {
+		resp, err := http.Get("http://" + addr + "/")
+		if err == nil {
+			resp.Body.Close()
+		}
+	}()
+	<-entered
+	cancel()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("wedged drain: got nil, want deadline error")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("wedged drain: serve did not return")
 	}
 }

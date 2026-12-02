@@ -113,16 +113,191 @@ load_root_env_fill() {
     _env_file_apply fill "$@"
 }
 
+# _sudo — sudo that never blocks waiting for a password: prompts when a
+# human is present (tty on stdin), fails fast otherwise (cron has no one
+# to ask — a bare sudo would hang on the prompt while holding locks).
+_sudo() {
+    if [[ -t 0 ]]; then
+        sudo "$@"
+    else
+        sudo -n "$@"
+    fi
+}
+
+# _PODMAN_STORE — which podman store this process uses ("user" or "sudo").
+# Resolved once per process in the main flow (check(), sample()): every
+# podman call here runs inside $() (command substitution), and assignments
+# made in a subshell die with it — so a lazy memoize inside podman_or_sudo
+# would silently re-evaluate on every call and the store could flip
+# mid-run.
+_PODMAN_STORE=""
+# _podman_probe_store <svc>... — probe for the store holding this
+# checkout's containers (see container_is_ours): a working-but-empty user
+# socket must not shadow a root-owned stack, or vice versa. Sets
+# _PODMAN_STORE on the first hit and returns 0; returns 1 (leaving the
+# variable alone) when neither store has any, so the socket fallback in
+# _podman_pick_store decides. Each probe call is forced to one store with
+# a VAR=value prefix (dynamic scope: visible to every callee), since
+# assignments made inside $() would die with the subshell it runs in —
+# without the prefix the probe could not steer discovery at all.
+_podman_probe_store() {
+    local svc name store
+    for store in user sudo; do
+        for svc in "$@"; do
+            name="$(_PODMAN_STORE="$store" compose_container_for "$svc" 2>/dev/null)" || true
+            if [[ -n "$name" ]]; then
+                _PODMAN_STORE="$store"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+# _podman_pick_store — socket fallback for when probing found nothing (or
+# was skipped): user socket if it answers, else sudo. Takes no services of
+# its own; the probing above does the container matching. Idempotent:
+# re-entry after a decision is a no-op, which is what keeps discovery and
+# mutation on one store for the whole run.
+_podman_pick_store() {
+    if [[ -n "$_PODMAN_STORE" ]]; then
+        return 0
+    fi
+    if podman info &>/dev/null 2>&1; then
+        _PODMAN_STORE=user
+    else
+        _PODMAN_STORE=sudo
+    fi
+}
+
+# _podman_store_alive — does the resolved store actually answer right
+# now? Used to tell "stack down" apart from "cannot see anything" in the
+# down-transition log: a sudo failure reads the same as down to
+# discovery, but the operator needs to tell a stopped stack from a broken
+# one. Mirrors podman_or_sudo's transport exactly (including the tty
+# rule), so it can never disagree with what discovery just did.
+_podman_store_alive() {
+    _podman_pick_store
+    if [[ "$_PODMAN_STORE" == sudo ]]; then
+        _sudo podman info &>/dev/null
+    else
+        podman info &>/dev/null
+    fi
+}
+
+# podman_or_sudo — podman against the single store this checkout's stack
+# lives in. Which store is decided once per run by _podman_pick_store
+# (above): containers first, socket liveness only as a fallback — so a
+# working-but-empty user socket never blinds a root-owned stack.
+# Discovery (ps/inspect/exec) and mutation (rm/up) must agree on the
+# store: a bare `podman` discovery that sees nothing while a sudo `up -d`
+# could have healed is a silent blind spot, and vice versa.
+podman_or_sudo() {
+    _podman_pick_store
+    if [[ "$_PODMAN_STORE" == sudo ]]; then
+        _sudo podman "$@"
+    else
+        podman "$@"
+    fi
+}
+
+# compose_container_for <service> — the container name for a compose
+# service, scoped to this checkout (#644). Label filters first (both the
+# podman- and docker-compose spellings); the project-prefixed
+# `<project>_<service>_1` / `<project>-<service>-1` name as a last resort.
+# Candidates are verified against this checkout (see container_is_ours):
+# the compose project name defaults to the compose dir basename, so every
+# checkout on a host shares it — labels and names alone cannot tell two
+# checkouts apart. Empty when no such container exists. Every podman call
+# carries `|| true`, so a dead socket degrades to "missing" instead of
+# aborting the caller under `set -e` (and `pipefail` where set).
+compose_container_for() {
+    local svc="$1" project candidate domain
+    project="$(basename "$(dirname "${COMPOSE:-$REPO/docker/docker-compose.yml}")")"
+    for domain in io.podman.compose com.docker.compose; do
+        while IFS= read -r candidate; do
+            [[ -z "$candidate" ]] && continue
+            if container_is_ours "$candidate"; then
+                printf '%s' "$candidate"
+                return 0
+            fi
+        done < <(podman_or_sudo ps -a --filter "label=${domain}.service=${svc}" --filter "label=${domain}.project=${project}" --format '{{.Names}}' 2>/dev/null || true)
+    done
+    while IFS= read -r candidate; do
+        [[ -z "$candidate" ]] && continue
+        if container_is_ours "$candidate"; then
+            printf '%s' "$candidate"
+            return 0
+        fi
+    done < <(podman_or_sudo ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^${project}[_-]${svc}[_-]1$" || true)
+    return 0
+}
+
+# inspect_field <container> <go-template> — podman inspect, blank on failure
+# (a container that vanishes mid-check reads as empty, never fatal).
+inspect_field() {
+    podman_or_sudo inspect --format "$2" "$1" 2>/dev/null || true
+}
+
+# health_of <container> — "<status> <streak>", trying the podman-5
+# `.State.Healthcheck` spelling first, then the older `.State.Health`.
+# An empty status (exited containers keep a blank health block) is no
+# status at all — it falls through to "none" instead of parsing as a
+# garbage one-word row.
+health_of() {
+    local name="$1" h
+    h="$(inspect_field "$name" '{{with .State.Healthcheck}}{{.Status}} {{.FailingStreak}}{{end}}')"
+    if [[ -z "${h%% *}" ]]; then
+        h="$(inspect_field "$name" '{{with .State.Health}}{{.Status}} {{.FailingStreak}}{{end}}')"
+    fi
+    if [[ -z "${h%% *}" ]]; then
+        printf 'none 0\n'
+    else
+        printf '%s\n' "$h"
+    fi
+}
+
+# container_is_ours <name> — the record belongs to THIS checkout (#644).
+# Two independent signals, either of which suffices:
+# - the compose working-dir label matches this checkout's docker dir, or
+# - (no working-dir label) a bind mount sourced under this checkout, which
+#   this repo's compose file always sets for both watched services.
+# Anything else (a positive mismatch, or neither signal) is refused: acting
+# on an unverifiable record could rm -f another checkout's container, while
+# skipping only delays a heal the next minute retries. Failing inspect
+# (container vanishing mid-check) reads as empty and is likewise refused;
+# the subsequent inspects fail closed the same way. Discovery and mutation
+# agree on the store because every podman invocation goes through
+# podman_or_sudo() above — a bare-`podman` discovery that sees nothing while
+# a sudo `up -d` could have healed would be a silent blind spot, and vice
+# versa.
+container_is_ours() {
+    local dir src
+    dir="$(podman_or_sudo inspect --format '{{with index .Config.Labels "com.docker.compose.project.working_dir"}}{{.}}{{end}}' "$1" 2>/dev/null || true)"
+    if [[ -n "$dir" ]]; then
+        if [[ "$dir" == "$REPO/docker" ]]; then
+            return 0
+        fi
+        return 1
+    fi
+    while IFS= read -r src; do
+        [[ "$src" == "$REPO" || "$src" == "$REPO/"* ]] && return 0
+    done < <(podman_or_sudo inspect --format '{{range .Mounts}}{{.Source}}{{"\n"}}{{end}}' "$1" 2>/dev/null || true)
+    return 1
+}
+
 # Run podman-compose, transparently falling back to sudo when the current
-# session has no user podman socket (fresh install / first run).
+# session has no user podman socket (fresh install / first run). Shares the
+# memoized store decision with podman_or_sudo above, so a compose `up -d`
+# always acts on the store discovery just read — never a mix.
 #
 # --env-file: interpolation reads the single root .env. Without it, compose
 # looks for .env in the compose file's dir (docker/ or test/) and every
 # ${VAR} (tokens, MONGODB_URI, ...) silently falls back to empty/default.
 podman_compose() {
-    if podman info &>/dev/null 2>&1; then
-        podman-compose --env-file "$REPO/.env" "$@"
+    _podman_pick_store
+    if [[ "$_PODMAN_STORE" == sudo ]]; then
+        _sudo podman-compose --env-file "$REPO/.env" "$@"
     else
-        sudo podman-compose --env-file "$REPO/.env" "$@"
+        podman-compose --env-file "$REPO/.env" "$@"
     fi
 }
