@@ -7,6 +7,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.viewModels
+import androidx.navigationevent.compose.LocalNavigationEventDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -143,6 +144,15 @@ class MainActivity : ComponentActivity() {
             updateGen.intValue = 1
         }
         setContent {
+            // #650: every Miuix OverlayDialog installs a NavigationBackHandler,
+            // which throws when no NavigationEventDispatcherOwner resolves.
+            // The activity (1.12+) owns one; providing it explicitly guarantees
+            // popup content has an owner whatever view Miuix composes it under
+            // (same-window scaffold host or a separate popup window) instead of
+            // relying on view-tree lookup from the popup's own view.
+            CompositionLocalProvider(
+                LocalNavigationEventDispatcherOwner provides this,
+            ) {
             val context = LocalContext.current
             var themeMode by remember { mutableStateOf(ThemeStore.load(context)) }
             val dark = when (themeMode) {
@@ -392,6 +402,7 @@ class MainActivity : ComponentActivity() {
                     }
                     }
                 }
+            }
             }
         }
     }

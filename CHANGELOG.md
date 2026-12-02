@@ -8,6 +8,32 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.21.9]
+- **Home: scrollable charts now say they scroll (#652).**
+  The 30-day spend and 7-day completions charts keep their swipeable
+  columns, but now open on the newest bars with an edge fade hinting at
+  more bars in that direction (the hint hides once an edge is reached),
+  instead of reading as a truncated chart.
+
+## [9.21.8]
+- **Home: weight trend no longer blank for non-daily weigh-ins (#651).**
+  Gaps still break the line (one series per contiguous run), but every
+  entry now draws a dot — previously a lone weigh-in with rest days on
+  both sides rendered as nothing, so anyone not weighing in on
+  back-to-back days saw an empty chart.
+
+## [9.21.7]
+- **Attempted fix for every dialog crashing on open (#650, awaiting confirmation).**
+  Opening any dialog (Projects new/edit/delete, Money log/edit/budgets/
+  categories, Tasks, Task Manager, Storage) killed the process, because
+  `OverlayDialog` installs a back handler needing a
+  `NavigationEventDispatcherOwner` that `activity-compose` 1.9.3 never
+  installed. This build bumps activity to 1.12.4 (which provides the
+  owner, with an enforced >= 1.12 floor), aligns lifecycle to 2.9.4, and
+  provides the activity's owner explicitly at the composition root.
+  Please update and check the dialogs open — if any still crash, report
+  it on #650 rather than treating this as closed.
+
 ## [9.21.6]
 - **Health: one error surface per incident for a failed sync.** A failed sync
   used to render the same "Server had a problem" twice — a top card with

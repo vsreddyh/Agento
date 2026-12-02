@@ -119,7 +119,17 @@ dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.09.00")
     implementation(composeBom)
 
-    implementation("androidx.activity:activity-compose:1.9.3")
+    // #650: activity MUST stay >= 1.12 (enforced by the strictly floor
+    // below, not just this comment — a bare version pin would let a future
+    // edit silently reintroduce the crash). 1.12 is where ComponentActivity
+    // implements NavigationEventDispatcherOwner; Miuix OverlayDialog installs
+    // a NavigationBackHandler unconditionally, and on 1.9.3 no view-tree
+    // owner exists so every dialog crashed on open.
+    implementation("androidx.activity:activity-compose:1.12.4") {
+        version {
+            strictly("[1.12,)")
+        }
+    }
     implementation("androidx.compose.material3:material3")
     // Icon versions come from the BOM (1.7.8 in this BOM line — verified in
     // the published BOM pom, which still manages both artifacts). Core holds
@@ -130,9 +140,12 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     debugImplementation("androidx.compose.ui:ui-tooling")
-    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
-    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
+    // Lifecycle group rides with activity (activity-compose 1.12.4 pulls
+    // lifecycle 2.9.4 transitively — staying on 2.8.7 would mix minor lines
+    // in one graph, #650 review).
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.9.4")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
 
     implementation("androidx.health.connect:connect-client:1.1.0")
 
