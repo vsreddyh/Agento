@@ -287,9 +287,12 @@ check() {
         # next cron overlaps it against the same service. Skip-if-running,
         # mirroring sysmon.sh record.
         flock -n 9 || { log "previous check still running — skipping."; return 0; }
-        # One store decision for the whole run (see _podman_pick_store):
-        # resolving it here, in the main flow rather than inside $(),
-        # keeps discovery and mutation from disagreeing mid-run.
+        # One store decision for the whole run: probe for the store holding
+        # our containers first, then fall back to the socket. Resolved here
+        # in the main flow rather than inside $(), where assignments would
+        # die with the subshell and the store could flip mid-run.
+        # shellcheck disable=SC2086
+        _podman_probe_store $SERVICES || true
         _podman_pick_store
         local svc rc=0 prev cur
         for svc in $SERVICES; do

@@ -125,15 +125,39 @@ _sudo() {
 }
 
 # _PODMAN_STORE — which podman store this process uses ("user" or "sudo").
-# Resolved once per process by _podman_pick_store, NOT lazily inside
-# podman_or_sudo: every podman call here runs inside $() (command
-# substitution), and assignments made in a subshell die with it — a lazy
-# memoize would silently re-evaluate on every call and the store could
-# flip mid-run. Callers resolve it once in the main flow (check(),
-# sample()) so discovery and mutation share one decision for the run;
-# direct podman_or_sudo users outside those flows fall back to per-call
-# evaluation.
+# Resolved once per process in the main flow (check(), sample()): every
+# podman call here runs inside $() (command substitution), and assignments
+# made in a subshell die with it — so a lazy memoize inside podman_or_sudo
+# would silently re-evaluate on every call and the store could flip
+# mid-run.
 _PODMAN_STORE=""
+# _podman_probe_store <svc>... — probe for the store holding this
+# checkout's containers (see container_is_ours): a working-but-empty user
+# socket must not shadow a root-owned stack, or vice versa. Sets
+# _PODMAN_STORE on the first hit and returns 0; returns 1 (leaving the
+# variable alone) when neither store has any, so the socket fallback in
+# _podman_pick_store decides. Each probe call is forced to one store with
+# a VAR=value prefix (dynamic scope: visible to every callee), since
+# assignments made inside $() would die with the subshell it runs in —
+# without the prefix the probe could not steer discovery at all.
+_podman_probe_store() {
+    local svc name store
+    for store in user sudo; do
+        for svc in "$@"; do
+            name="$(_PODMAN_STORE="$store" compose_container_for "$svc" 2>/dev/null)" || true
+            if [[ -n "$name" ]]; then
+                _PODMAN_STORE="$store"
+                return 0
+            fi
+        done
+    done
+    return 1
+}
+# _podman_pick_store — socket fallback for when probing found nothing (or
+# was skipped): user socket if it answers, else sudo. Takes no services of
+# its own; the probing above does the container matching. Idempotent:
+# re-entry after a decision is a no-op, which is what keeps discovery and
+# mutation on one store for the whole run.
 _podman_pick_store() {
     if [[ -n "$_PODMAN_STORE" ]]; then
         return 0
@@ -161,12 +185,12 @@ _podman_store_alive() {
 }
 
 # podman_or_sudo — podman against the single store this checkout's stack
-# lives in. Plain `podman` when the user socket answers, `sudo podman`
-# when only the system socket does (fresh installs without a user socket —
-# the same fallback `podman_compose()` below uses for `up -d`). Discovery
-# (ps/inspect/exec) and mutation (rm/up) must agree on the store: a bare
-# `podman` discovery that sees nothing while a sudo `up -d` could have
-# healed is a silent blind spot, and vice versa.
+# lives in. Which store is decided once per run by _podman_pick_store
+# (above): containers first, socket liveness only as a fallback — so a
+# working-but-empty user socket never blinds a root-owned stack.
+# Discovery (ps/inspect/exec) and mutation (rm/up) must agree on the
+# store: a bare `podman` discovery that sees nothing while a sudo `up -d`
+# could have healed is a silent blind spot, and vice versa.
 podman_or_sudo() {
     _podman_pick_store
     if [[ "$_PODMAN_STORE" == sudo ]]; then

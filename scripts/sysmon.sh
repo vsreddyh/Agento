@@ -36,9 +36,12 @@ sample() {
     local cpu load1 now mem_pct swap_pct disk_pct
     local pre_total pre_idle post_total post_idle dtotal didle
 
-    # One store decision for the whole sample (see _podman_pick_store):
-    # without this, concurrent sysmon/container-watchdog runs could read
-    # different stores for the same minute.
+    # One store decision for the whole sample: probe for the store holding
+    # our containers first, then fall back to the socket. Without this,
+    # concurrent sysmon/container-watchdog runs could read different stores
+    # for the same minute.
+    # shellcheck disable=SC2086
+    _podman_probe_store $CONTAINER_SERVICES || true
     _podman_pick_store
 
     load1="$(cut -d' ' -f1 /proc/loadavg)"
