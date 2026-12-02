@@ -20,6 +20,56 @@ internal enum class ServerTaskFilter(val state: String, val title: String) {
     All("all", "All"),
 }
 
+/**
+ * Whether [row] belongs in this filter's list (#635).
+ *
+ * Used to keep an in-flight mutation from being merged into a view it does
+ * not belong to: the rows on screen are only a safe source for the filter
+ * they were fetched for, so an edit started on Done must not insert its
+ * completed row into Open when the user switches filters before the response
+ * lands. All lists both states.
+ */
+internal fun ServerTaskFilter.lists(row: ServerTask): Boolean = when (this) {
+    ServerTaskFilter.Open -> row.isOpen()
+    ServerTaskFilter.Done -> !row.isOpen()
+    ServerTaskFilter.All -> true
+}
+
+/**
+ * What an in-flight mutation will do to its row (#635).
+ *
+ * The merge needs this when a page lands while the request is still out:
+ * a row the mutation already removed locally must not be resurrected — but
+ * only where the row does not belong. A completed row IS on Done/All, so
+ * that page's copy is kept there (dropping it would lose the row until the
+ * next fetch, since the success path patches by id and fires no refetch).
+ */
+internal enum class PendingMutation {
+    /** Edit, create or duplicate: never removes the row. */
+    Keep,
+    /** Complete or skip: removes the row from Open only. */
+    Resolve,
+    /** Reopen: removes the row from Done only. */
+    Reopen,
+    /** Delete: removes the row everywhere. */
+    Remove;
+
+    fun dropsRowFrom(filter: ServerTaskFilter): Boolean = when (this) {
+        Keep -> false
+        Resolve -> filter == ServerTaskFilter.Open
+        Reopen -> filter == ServerTaskFilter.Done
+        Remove -> true
+    }
+}
+
+/** Maps a bulk verb to what it does to its row (see [PendingMutation]). */
+internal fun pendingMutationForVerb(verb: String): PendingMutation = when (verb) {
+    "complete", "skip" -> PendingMutation.Resolve
+    "reopen" -> PendingMutation.Reopen
+    "delete" -> PendingMutation.Remove
+    else -> PendingMutation.Keep
+}
+
 /** Client-side sort for the task list (server returns one state at a time,
  * unsorted). Due puts undated tasks last; Created is newest first. */
 internal enum class ServerTaskSort(val title: String) {
