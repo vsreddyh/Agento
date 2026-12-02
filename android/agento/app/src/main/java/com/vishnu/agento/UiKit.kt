@@ -246,7 +246,7 @@ fun friendlyError(raw: String): FriendlyError {
             "Server is busy",
             "Wait a moment and try again.",
         )
-        has("http 500", "http 502", "http 503", "http 504", "internal error", "bad gateway", "unavailable") -> FriendlyError(
+        has("http 500", "http 502", "http 503", "http 504", "internal error", "server error", "bad gateway", "unavailable") -> FriendlyError(
             "Server had a problem",
             "The request reached the server but it failed. Wait a bit and retry.",
         )
