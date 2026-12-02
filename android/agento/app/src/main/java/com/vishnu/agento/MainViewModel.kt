@@ -172,10 +172,10 @@ internal fun isFailureRecord(lastResult: String): Boolean =
  */
 internal fun syncFailureOf(lastResult: String): String {
     if (!isFailureRecord(lastResult)) return ""
-    if (lastResult == "FAILED" || lastResult == "FAILED ") return ""
+    if (lastResult == "FAILED" || lastResult == "FAILED " || lastResult == "FAILED —") return ""
     if (lastResult.startsWith("FAILED — ")) return lastResult.removePrefix("FAILED — ")
-    if (lastResult.startsWith("FAILED ")) return lastResult.removePrefix("FAILED ")
-    return "" // "FAILED —": stamp and separator, no message
+    // Remaining stamped shapes start with "FAILED " by construction.
+    return lastResult.removePrefix("FAILED ")
 }
 
 /**
