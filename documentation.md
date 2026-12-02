@@ -151,8 +151,12 @@ All container management is orchestrated through [`scripts/hermes.sh`](scripts/h
 1. Verifies host dependencies (podman, compose, python3, curl, cron) and installs missing requirements.
 2. Builds the `health-api` and `retention` images.
 3. Initializes root `.env` from `.env.example` if not already present.
-4. Installs the daily data retention cron job (runs daily at 03:00) and the sysmon sampler.
+4. Installs the daily data retention cron job (runs daily at 03:00), the sysmon sampler, and the container watchdog (every minute).
 5. Installs the Google Workspace/Gmail MCP server into `.workspace-mcp/venv` (`./scripts/build-workspace-mcp.sh`). A failure warns instead of aborting — the container stack does not need it.
+
+### `container-watchdog` (every minute, via cron)
+
+Podman can report a dead container as `Up (healthy)` (#644): when the process exits and conmon dies with it, no exit file is written, `restart: unless-stopped` is never evaluated, and the health check fails forever against a container that no longer exists. [`scripts/container-watchdog.sh`](scripts/container-watchdog.sh) `check` runs every minute and force-recreates a long-running service (`health-api`, `proxy` — the one-shot `retention` job is excluded) whose record is wrong: running-but-`podman exec`-refused (process gone), health non-healthy past the failing-streak bar, or exited/missing while a sibling service still exists (a bare `podman stop` leaves an exited record; `hermes.sh stop`/`clean` remove everything and read as intentionally down). Recreate is `podman rm -f` + `podman-compose up -d <service>`: plain `up -d` keeps a stale-"running" record, so the record has to go first. Findings land in `run/container-watchdog.log`; a healthy run is silent.
 
 ### `start`
 1. Starts the compose stack in detached mode, rebuilding changed layers and
@@ -172,7 +176,7 @@ removed, just recreated).
 Displays container states and published ports via `podman-compose -f docker/docker-compose.yml ps`.
 
 ### `clean` (Destructive)
-Stops containers, wipes volumes (`down -v`), removes `run/`, and removes the retention and sysmon crontab entries. **Never touches remote MongoDB** and never deletes a tracked file; the root `.env` is never touched either.
+Stops containers, wipes volumes (`down -v`), removes `run/`, and removes the retention, sysmon and container-watchdog crontab entries. **Never touches remote MongoDB** and never deletes a tracked file; the root `.env` is never touched either.
 
 ---
 
@@ -301,7 +305,7 @@ curl http://<host>:8080/api/tasks/changes -H "Authorization: Bearer <PASSWORD>"
 There is no local MongoDB service — every environment (dev included) uses the Atlas `MONGODB_URI`. Isolate development by pointing `MONGODB_URI`/`MONGODB_DB` at a separate throwaway database, but mind **which direction wins**, because it differs per entry point:
 
 - **MCP servers** (`scripts/mcp-run.sh`, `scripts/workspace-mcp.sh`) load with `load_root_env_fill`: a value already **exported** in the environment wins over the file. So `export MONGODB_DB=agento_dev` in the shell that starts T3 redirects the agent.
-- **Compose and the orchestrator scripts** (`scripts/hermes.sh`, `scripts/retention.sh`, `scripts/sysmon.sh`) load with `load_root_env`, where the **file wins**. Exporting a throwaway `MONGODB_URI` there does nothing — edit `.env` (or point a separate checkout at a separate `.env`).
+- **Compose and the orchestrator scripts** (`scripts/hermes.sh`, `scripts/retention.sh`, `scripts/sysmon.sh`, `scripts/container-watchdog.sh`) load with `load_root_env`, where the **file wins**. Exporting a throwaway `MONGODB_URI` there does nothing — edit `.env` (or point a separate checkout at a separate `.env`).
 
 ---
 

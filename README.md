@@ -130,7 +130,7 @@ podman-compose --env-file .env -f docker/docker-compose.yml logs -f health-api  
 | `./scripts/hermes.sh stop` | Shuts down the stack (`podman-compose down`). |
 | `./scripts/hermes.sh restart` | Rebuilds changed layers and recreates containers in place (`up -d --build --force-recreate`) — not a stop-then-start. |
 | `./scripts/hermes.sh status` | Displays container health and published ports (`podman-compose ps`). |
-| `./scripts/hermes.sh clean` | **Destructive.** Wipes containers, volumes, `run/`, and the retention/sysmon cron entries. Remote MongoDB and every tracked file are untouched. |
+| `./scripts/hermes.sh clean` | **Destructive.** Wipes containers, volumes, `run/`, and the retention/sysmon/container-watchdog cron entries. Remote MongoDB and every tracked file are untouched. |
 
 ---
 
@@ -232,6 +232,7 @@ Data lifecycle is governed by the `retention` Go binary (`cmd/retention/main.go`
 └── scripts/
     ├── hermes.sh            # Main orchestration CLI
     ├── retention.sh         # Retention execution wrapper
+    ├── container-watchdog.sh  # Recreates stale containers (podman says Up, process gone)
     ├── build-mcps.sh        # Builds the kept MCP binaries into bin/
     ├── build-workspace-mcp.sh  # Installs the Gmail MCP server into .workspace-mcp/venv
     ├── workspace-mcp.sh        # Launches it (Gmail: read + label changes) for opencode.json

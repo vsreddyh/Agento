@@ -1,0 +1,214 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Container watchdog for the live stack (#644).
+#
+# podman kept reporting a dead health-api as `Up (healthy)` because conmon
+# died with the process: no exit file was ever written, `restart:
+# unless-stopped` was never evaluated, and the health check failed forever
+# against a container that no longer existed. The compose healthcheck alone
+# cannot fix that — something has to notice the record is wrong and
+# recreate the container.
+#
+# `check` (every minute via cron) inspects the two long-running services
+# (health-api, proxy — the one-shot retention job is excluded: Exited 0 is
+# its healthy state) and force-recreates a service whose record is stale:
+#   - Running=true but `podman exec` fails (process gone, record says
+#     running — the exact #644 signature), or
+#   - health not "healthy" with a failing streak past UNHEALTHY_STREAK
+#     (covers "unhealthy", where retries are already exhausted, and a
+#     "starting" container stuck failing), or
+#   - not running at all — exited records, or no container while a sibling
+#     service still exists (a bare `podman stop` leaves an exited record;
+#     `hermes.sh stop`/`clean` remove everything, which reads as
+#     intentionally down and is left alone).
+#
+# Recreate is `podman rm -f` + `podman-compose up -d <service>`: `up -d`
+# alone considers a stale-"running" record fine (config unchanged) and is a
+# no-op, so the record has to go first.
+#
+# `install` / `remove` manage the every-minute crontab entry (mirroring
+# sysmon.sh). Wired into `hermes.sh init` / `clean`, like the sysmon sampler.
+
+REPO="$(cd "$(dirname "$0")/.." && pwd)"
+COMPOSE="$REPO/docker/docker-compose.yml"
+RUN_DIR="$REPO/run"
+# Overridable for tests (a fake podman + temp log keep the live log clean).
+LOG_FILE="${LOG_FILE:-$RUN_DIR/container-watchdog.log}"
+
+# shellcheck source=scripts/lib/common.sh
+. "$REPO/scripts/lib/common.sh"
+load_root_env
+
+# Minimal log helpers when run standalone (hermes.sh defines these itself).
+command -v warn >/dev/null 2>&1 || warn() { echo -e "\033[1;33m[WARN]\033[0m  $*" >&2; }
+command -v info >/dev/null 2>&1 || info() { echo -e "\033[0;32m[INFO]\033[0m  $*" >&2; }
+
+# Long-running compose services only: retention is one-shot, so an exited
+# retention record is healthy and must never trigger a recreate.
+SERVICES="health-api proxy"
+# A non-healthy container is only recreated once its failing streak passes
+# this: "unhealthy" already implies retries exhausted (10 x 10s), and the
+# same bar keeps a slow-starting container from being killed mid-boot.
+UNHEALTHY_STREAK=3
+
+log() {
+    echo "$(date '+%F %T') container-watchdog: $*" >>"$LOG_FILE"
+}
+
+# container_for <service> — the container name compose gave this service,
+# resolved by compose label (not by a baked-in `docker_` prefix, which is
+# just the compose-dir default). Empty when no such container exists.
+container_for() {
+    local svc="$1" name=""
+    name="$(podman ps -a --filter "label=io.podman.compose.service=$svc" --format '{{.Names}}' 2>/dev/null | head -1 || true)"
+    if [[ -z "$name" ]]; then
+        name="$(podman ps -a --filter "label=com.docker.compose.service=$svc" --format '{{.Names}}' 2>/dev/null | head -1 || true)"
+    fi
+    if [[ -z "$name" ]]; then
+        # Last resort for runtimes that carry neither label: the compose
+        # `<project>_<service>_1` / `<project>-<service>-1` spellings.
+        name="$(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -E "[_-]${svc}[_-]1$" | head -1 || true)"
+    fi
+    printf '%s' "$name"
+}
+
+# inspect_field <container> <go-template> — podman inspect, blank on failure
+# (a container that vanishes mid-check reads as empty, never fatal).
+inspect_field() {
+    podman inspect --format "$2" "$1" 2>/dev/null || true
+}
+
+# health_of <container> — "<status> <streak>", trying the podman-5
+# `.State.Healthcheck` spelling first, then the older `.State.Health`.
+health_of() {
+    local name="$1" h
+    h="$(inspect_field "$name" '{{with .State.Healthcheck}}{{.Status}} {{.FailingStreak}}{{end}}')"
+    if [[ -z "$h" ]]; then
+        h="$(inspect_field "$name" '{{with .State.Health}}{{.Status}} {{.FailingStreak}}{{end}}')"
+    fi
+    printf '%s' "$h"
+}
+
+# recreate <service> <container-or-empty> <reason> — drop the (possibly
+# stale) record, then let compose bring exactly this service back. `up -d`
+# alone would keep a stale-"running" record (config unchanged), so the
+# `rm -f` first is the whole fix, not belt and braces.
+recreate() {
+    local svc="$1" name="$2" reason="$3"
+    if [[ -n "$name" ]]; then
+        log "$svc ($name): $reason — recreating"
+        podman rm -f "$name" >/dev/null 2>&1 || true
+    else
+        log "$svc: $reason — recreating"
+    fi
+    # shellcheck disable=SC2086
+    if podman_compose -f "$COMPOSE" up -d "$svc" >>"$LOG_FILE" 2>&1; then
+        log "$svc: recreated"
+    else
+        log "$svc: RECREATE FAILED — manual 'hermes.sh restart' needed"
+        return 1
+    fi
+}
+
+# check_service <service> — inspect one service, recreating when stale.
+# Prints nothing when healthy (cron captures stdout to the log; silence is
+# the healthy signal, matching sysmon.sh record).
+check_service() {
+    local svc="$1" name sibling
+    name="$(container_for "$svc")"
+    if [[ -z "$name" ]]; then
+        # No record at all: a sibling means the stack is up and this one is
+        # unexpectedly gone (recreate); no siblings means `stop`/`clean`
+        # took the stack down on purpose (leave alone).
+        for sibling in $SERVICES; do
+            [[ "$sibling" == "$svc" ]] && continue
+            if [[ -n "$(container_for "$sibling")" ]]; then
+                recreate "$svc" "" "no container while sibling $sibling exists"
+                return $?
+            fi
+        done
+        return 0
+    fi
+
+    local running status health streak
+    running="$(inspect_field "$name" '{{.State.Running}}')"
+    status="$(inspect_field "$name" '{{.State.Status}}')"
+    if [[ "$running" != "true" ]]; then
+        # Exited/crashed records: the restart policy should have handled
+        # these, so a lingering one is itself the anomaly. "restarting" is
+        # the policy visibly working — hands off; "paused" is an operator
+        # hold — hands off too.
+        case "$status" in
+            restarting|paused) return 0 ;;
+            *) recreate "$svc" "$name" "not running (status $status)" ;;
+        esac
+        return $?
+    fi
+
+    # Running per the record: prove the process is really there. A refused
+    # exec on a "running" container is the #644 signature — conmon died with
+    # the process and podman never noticed.
+    if ! podman exec "$name" true >/dev/null 2>&1; then
+        recreate "$svc" "$name" "record says running but exec fails (process gone)"
+        return $?
+    fi
+
+    read -r health streak < <(health_of "$name"; echo)
+    health="${health:-none}"
+    streak="${streak:-0}"
+    if [[ "$health" != "healthy" && "$health" != "none" ]] && (( streak >= UNHEALTHY_STREAK )); then
+        recreate "$svc" "$name" "health $health (failing streak $streak)"
+        return $?
+    fi
+    return 0
+}
+
+check() {
+    command -v podman >/dev/null 2>&1 || { warn "podman not found — skipping container check."; return 1; }
+    mkdir -p "$RUN_DIR"
+    local svc rc=0
+    for svc in $SERVICES; do
+        check_service "$svc" || rc=1
+    done
+    return "$rc"
+}
+
+# ── Cron management (mirrors sysmon.sh) ───────────────────
+cron_line() {
+    echo "* * * * * bash $REPO/scripts/container-watchdog.sh check >> $RUN_DIR/container-watchdog.log 2>&1"
+}
+
+install_cron() {
+    command -v crontab >/dev/null 2>&1 || { warn "crontab not found"; return 1; }
+    mkdir -p "$RUN_DIR"
+    {
+        flock -n 9 || { warn "cron update already in progress — skipping."; return 0; }
+        if crontab -l 2>/dev/null | grep -qF "container-watchdog.sh check"; then
+            info "container-watchdog cron already installed."
+            return 0
+        fi
+        ( crontab -l 2>/dev/null | grep -vF "container-watchdog.sh" || true; cron_line ) | crontab -
+        info "container-watchdog cron installed: check every minute."
+    } 9>"$RUN_DIR/cron.lock"
+}
+
+remove_cron() {
+    if command -v crontab >/dev/null 2>&1; then
+        mkdir -p "$RUN_DIR"
+        {
+            flock -n 9 || { warn "cron update already in progress — skipping."; return 0; }
+            ( crontab -l 2>/dev/null | grep -vF "container-watchdog.sh" || true ) | crontab - || true
+            info "container-watchdog cron removed."
+        } 9>"$RUN_DIR/cron.lock"
+    fi
+}
+
+# ── Entry ────────────────────────────────────────────────
+cmd="${1:-check}"
+case "$cmd" in
+    check) check ;;
+    install) install_cron ;;
+    remove) remove_cron ;;
+    *) warn "usage: $0 {check|install|remove}"; exit 1 ;;
+esac
