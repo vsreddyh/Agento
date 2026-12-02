@@ -80,4 +80,19 @@ class FriendlyErrorTest {
         assertEquals("Something went wrong", stale.title)
         assertTrue(stale.nextStep.contains("Details below"))
     }
+
+    @Test
+    fun `classification ignores the device locale`() {
+        // tr lowercases "Internal" to "ınternal", which used to reroute the
+        // 5xx arm to generic (#643). Pin it under an explicit locale so any
+        // machine covers it, not just tr-locale CI.
+        val previous = java.util.Locale.getDefault()
+        try {
+            java.util.Locale.setDefault(java.util.Locale("tr", "TR"))
+            assertEquals("Server had a problem", friendlyError("Internal Server Error").title)
+            assertEquals("Server had a problem", friendlyError("HTTP 500: Internal Server Error").title)
+        } finally {
+            java.util.Locale.setDefault(previous)
+        }
+    }
 }

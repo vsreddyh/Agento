@@ -203,7 +203,10 @@ internal const val GENERIC_ERROR_TITLE = "Something went wrong"
 
 fun friendlyError(raw: String): FriendlyError {
     val r = raw.trim()
-    val low = r.lowercase()
+    // Locale-fixed (#643): the default locale lowercases I differently (tr
+    // reads "Internal Server Error" as "ınternal…"), which silently reroutes
+    // the 5xx arm to generic. Classification must not depend on the device.
+    val low = r.lowercase(java.util.Locale.ROOT)
     fun has(vararg needles: String) = needles.any { it in low }
     return when {
         r.isEmpty() -> FriendlyError(
