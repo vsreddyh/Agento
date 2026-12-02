@@ -90,8 +90,8 @@ sample() {
 CONTAINER_SERVICES="health-api proxy"
 
 container_state() {
-    local svc="$1" name
-    # Shared project-scoped resolver (lib/common.sh); `|| true` so a dead
+    local svc="$1" name running health streak
+    # Shared resolver + health reader (lib/common.sh); `|| true` so a dead
     # socket degrades to "missing" instead of aborting the sample under
     # `set -o pipefail`.
     name="$(compose_container_for "$svc" || true)"
@@ -99,18 +99,10 @@ container_state() {
         printf '0 missing -1\n'
         return 0
     fi
-    local running health streak
-    running="$(podman inspect --format '{{.State.Running}}' "$name" 2>/dev/null || echo false)"
+    running="$(inspect_field "$name" '{{.State.Running}}')"
     [[ "$running" == "true" ]] && running=1 || running=0
-    health="$(podman inspect --format '{{with .State.Healthcheck}}{{.Status}} {{.FailingStreak}}{{end}}' "$name" 2>/dev/null)"
-    if [[ -z "$health" ]]; then
-        health="$(podman inspect --format '{{with .State.Health}}{{.Status}} {{.FailingStreak}}{{end}}' "$name" 2>/dev/null)"
-    fi
-    if [[ -z "$health" ]]; then
-        printf '%s none 0\n' "$running"
-    else
-        printf '%s %s\n' "$running" "$health"
-    fi
+    read -r health streak < <(health_of "$name"; echo) || true
+    printf '%s %s %s\n' "$running" "${health:-none}" "${streak:-0}"
 }
 
 sample_containers() {

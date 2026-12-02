@@ -121,7 +121,7 @@ podman-compose --env-file .env -f docker/docker-compose.yml logs -f health-api  
 
 ## Management CLI
 
-`scripts/hermes.sh` is the single entry-point orchestrator — run the commands, not the parenthesised spellings, which are what the script's `podman_compose()` wrapper executes (it supplies `--env-file .env -f docker/docker-compose.yml` from the repo root; bare `podman-compose` fails everywhere without them):
+`scripts/hermes.sh` is the single entry-point orchestrator — run the commands, not the parenthesised spellings, which are what the script's `podman_compose()` wrapper executes (it supplies `--env-file .env -f docker/docker-compose.yml` from the repo root; bare `podman-compose` fails wherever secrets are interpolated — `up`/`build` — without them, while read-only `ps`/`down` work as written):
 
 | Command | Action |
 |---|---|

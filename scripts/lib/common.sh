@@ -114,25 +114,72 @@ load_root_env_fill() {
 }
 
 # compose_container_for <service> — the container name for a compose
-# service, scoped to this checkout's compose project (#644). Label filters
-# first (both the podman- and docker-compose spellings); the
-# project-prefixed `<project>_<service>_1` / `<project>-<service>-1` name as
-# a last resort. Never matches another checkout's same-named service on the
-# same host. Empty when no such container exists. Every podman call carries
-# `|| true`, so a dead socket degrades to "missing" instead of aborting the
-# caller under `set -e` (and `pipefail` where set).
+# service, scoped to this checkout (#644). Label filters first (both the
+# podman- and docker-compose spellings); the project-prefixed
+# `<project>_<service>_1` / `<project>-<service>-1` name as a last resort.
+# Candidates are verified against this checkout (see container_is_ours):
+# the compose project name defaults to the compose dir basename, so every
+# checkout on a host shares it — labels and names alone cannot tell two
+# checkouts apart. Empty when no such container exists. Every podman call
+# carries `|| true`, so a dead socket degrades to "missing" instead of
+# aborting the caller under `set -e` (and `pipefail` where set).
 compose_container_for() {
-    local svc="$1" project name domain
+    local svc="$1" project candidate domain
     project="$(basename "$(dirname "${COMPOSE:-$REPO/docker/docker-compose.yml}")")"
     for domain in io.podman.compose com.docker.compose; do
-        name="$(podman ps -a --filter "label=${domain}.service=${svc}" --filter "label=${domain}.project=${project}" --format '{{.Names}}' 2>/dev/null | head -1 || true)"
-        if [[ -n "$name" ]]; then
-            printf '%s' "$name"
+        while IFS= read -r candidate; do
+            [[ -z "$candidate" ]] && continue
+            if container_is_ours "$candidate"; then
+                printf '%s' "$candidate"
+                return 0
+            fi
+        done < <(podman ps -a --filter "label=${domain}.service=${svc}" --filter "label=${domain}.project=${project}" --format '{{.Names}}' 2>/dev/null || true)
+    done
+    while IFS= read -r candidate; do
+        [[ -z "$candidate" ]] && continue
+        if container_is_ours "$candidate"; then
+            printf '%s' "$candidate"
             return 0
         fi
-    done
-    name="$(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^${project}[_-]${svc}[_-]1$" | head -1 || true)"
-    printf '%s' "$name"
+    done < <(podman ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^${project}[_-]${svc}[_-]1$" || true)
+    return 0
+}
+
+# inspect_field <container> <go-template> — podman inspect, blank on failure
+# (a container that vanishes mid-check reads as empty, never fatal).
+inspect_field() {
+    podman inspect --format "$2" "$1" 2>/dev/null || true
+}
+
+# health_of <container> — "<status> <streak>", trying the podman-5
+# `.State.Healthcheck` spelling first, then the older `.State.Health`.
+# An empty status (exited containers keep a blank health block) is no
+# status at all — it falls through to "none" instead of parsing as a
+# garbage one-word row.
+health_of() {
+    local name="$1" h
+    h="$(inspect_field "$name" '{{with .State.Healthcheck}}{{.Status}} {{.FailingStreak}}{{end}}')"
+    if [[ -z "${h%% *}" ]]; then
+        h="$(inspect_field "$name" '{{with .State.Health}}{{.Status}} {{.FailingStreak}}{{end}}')"
+    fi
+    if [[ -z "${h%% *}" ]]; then
+        printf 'none 0\n'
+    else
+        printf '%s\n' "$h"
+    fi
+}
+
+# container_is_ours <name> — the record belongs to THIS checkout (#644).
+# Matches the compose working-dir label against this checkout's docker dir.
+# A record with no working-dir label at all (older runtimes) is accepted —
+# only a positive mismatch is refused, so missing metadata degrades to the
+# old behavior, never to blindness. Failing inspect (container vanishing
+# mid-check) reads as empty and is likewise accepted; the subsequent
+# inspect calls then fail closed the same way.
+container_is_ours() {
+    local dir
+    dir="$(podman inspect --format '{{with index .Config.Labels "com.docker.compose.project.working_dir"}}{{.}}{{end}}' "$1" 2>/dev/null || true)"
+    [[ -z "$dir" || "$dir" == "$REPO/docker" ]]
 }
 
 # Run podman-compose, transparently falling back to sudo when the current

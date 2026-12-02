@@ -77,21 +77,10 @@ container_for() {
     compose_container_for "$1"
 }
 
-# inspect_field <container> <go-template> — podman inspect, blank on failure
-# (a container that vanishes mid-check reads as empty, never fatal).
-inspect_field() {
-    podman inspect --format "$2" "$1" 2>/dev/null || true
-}
-
-# health_of <container> — "<status> <streak>", trying the podman-5
-# `.State.Healthcheck` spelling first, then the older `.State.Health`.
-health_of() {
-    local name="$1" h
-    h="$(inspect_field "$name" '{{with .State.Healthcheck}}{{.Status}} {{.FailingStreak}}{{end}}')"
-    if [[ -z "$h" ]]; then
-        h="$(inspect_field "$name" '{{with .State.Health}}{{.Status}} {{.FailingStreak}}{{end}}')"
-    fi
-    printf '%s' "$h"
+# Shared podman-inspect helpers (inspect_field, health_of) live in
+# lib/common.sh, so the watchdog and sysmon read a container the same way.
+container_for() {
+    compose_container_for "$1"
 }
 
 # recreate <service> <container-or-empty> <reason> — drop the (possibly
