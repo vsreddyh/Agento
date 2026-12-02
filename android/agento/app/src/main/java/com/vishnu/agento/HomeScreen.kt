@@ -38,6 +38,7 @@ import com.patrykandpatrick.vico.core.cartesian.layer.LineCartesianLayer
 import com.patrykandpatrick.vico.core.common.Fill
 import com.patrykandpatrick.vico.core.common.shape.Shape
 import com.patrykandpatrick.vico.compose.cartesian.axis.rememberBottom
+import com.patrykandpatrick.vico.core.cartesian.Scroll
 import com.patrykandpatrick.vico.core.cartesian.axis.HorizontalAxis
 import com.patrykandpatrick.vico.core.cartesian.data.CartesianChartModelProducer
 import com.patrykandpatrick.vico.core.cartesian.data.CartesianValueFormatter
@@ -501,21 +502,37 @@ private fun SpendChart(values: List<Double>) {
 
 /** #652: the column charts keep Vico's sideways-scrollable columns, so a
  * glance shows only a slice of the window with nothing saying it scrolls.
- * A trailing-edge fade over the card surface says more bars sit
- * off-screen. It is gated on the chart's own scroll state (both value and
- * max are snapshot state, so the hint recomposes on scroll and on
- * layout): no fade when everything fits (wide viewport), and none at the
- * end of the scroll, so the newest bar is never veiled once reached. The
- * overlay takes no input, so swipes still reach the chart. Fades to the
- * Miuix card container, matching HomeCard's default colors. */
+ * Edge fades over the card surface say more bars sit off-screen in each
+ * direction. Both are gated on the chart's own scroll state (value and max
+ * are snapshot state, so hints recompose on scroll and on layout): the
+ * leading fade shows only past the start, the trailing one only before
+ * the end, and neither shows when everything fits (wide viewport). The
+ * chart lands on the newest bars (initial scroll End — a stale-first
+ * landing would hide today), so at rest the leading hint is the visible
+ * one. Overlays take no input, so swipes still reach the chart. Fades to
+ * the Miuix card container, matching HomeCard's default colors. */
 @Composable
 private fun ScrollHintChart(
     height: Dp = 160.dp,
     content: @Composable BoxScope.(VicoScrollState) -> Unit,
 ) {
-    val scrollState = rememberVicoScrollState()
+    val scrollState = rememberVicoScrollState(initialScroll = Scroll.Absolute.End)
     Box(modifier = Modifier.fillMaxWidth().height(height)) {
         content(scrollState)
+        if (scrollState.value > 0f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .fillMaxHeight()
+                    .width(28.dp)
+                    .background(
+                        Brush.horizontalGradient(
+                            0f to MiuixTheme.colorScheme.surfaceContainer,
+                            1f to Color.Transparent,
+                        ),
+                    ),
+            )
+        }
         if (scrollState.value < scrollState.maxValue) {
             Box(
                 modifier = Modifier
