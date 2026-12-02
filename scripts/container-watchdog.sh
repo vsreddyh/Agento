@@ -18,12 +18,14 @@ set -euo pipefail
 #     single refusal can be a transient socket hiccup, so one probe never
 #     recreates), or
 #   - health not "healthy" with a failing streak past UNHEALTHY_STREAK
-#     (covers "unhealthy", where retries are already exhausted, and a
-#     "starting" container stuck failing), or
-#   - not running at all — exited records, or no container while a sibling
-#     service still exists (a bare `podman stop` leaves an exited record;
+#     (covers "unhealthy", where retries are already exhausted; a
+#     "starting" container is always hands-off — boots resolve on their
+#     own past the start period), or
+#   - not running — exited records, or no container while a sibling service
+#     is still running (a bare `podman stop` leaves an exited record;
 #     `hermes.sh stop`/`clean` remove everything, which reads as
-#     intentionally down and is left alone).
+#     intentionally down and is left alone — as is a fully stopped stack
+#     where no sibling is running).
 #
 # Both services are expected to be always up: stopping one alone for
 # maintenance is recreated within a minute by design — take the whole stack
@@ -109,50 +111,77 @@ recreate() {
     fi
 }
 
+# sibling_live <service> — true when another long-running service has a
+# running record: the stack is up, so this service being gone is an anomaly,
+# not maintenance. A fully stopped stack (no live siblings) is left alone —
+# `stop`/`clean` remove records, and a bare `podman stop`/`podman-compose
+# stop` of everything reads the same as intentional downtime.
+sibling_live() {
+    local svc="$1" other name running
+    for other in $SERVICES; do
+        [[ "$other" == "$svc" ]] && continue
+        name="$(compose_container_for "$other")"
+        [[ -z "$name" ]] && continue
+        running="$(inspect_field "$name" '{{.State.Running}}')"
+        [[ "$running" == "true" ]] && return 0
+    done
+    return 1
+}
+
 # check_service <service> — inspect one service, recreating when stale.
 # Prints nothing when healthy (cron captures stdout to the log; silence is
 # the healthy signal, matching sysmon.sh record).
 check_service() {
-    local svc="$1" name sibling
+    local svc="$1" name status running health streak
     name="$(container_for "$svc")"
     if [[ -z "$name" ]]; then
-        # No record at all: a sibling means the stack is up and this one is
-        # unexpectedly gone (recreate); no siblings means `stop`/`clean`
-        # took the stack down on purpose (leave alone).
-        for sibling in $SERVICES; do
-            [[ "$sibling" == "$svc" ]] && continue
-            if [[ -n "$(container_for "$sibling")" ]]; then
-                recreate "$svc" "" "no container while sibling $sibling exists"
-                return $?
-            fi
-        done
+        # No record at all: a live sibling means the stack is up and this
+        # one is unexpectedly gone (recreate); no live siblings means the
+        # stack is down on purpose (leave alone).
+        if sibling_live "$svc"; then
+            recreate "$svc" "" "no container while a sibling is still running"
+            return $?
+        fi
         return 0
     fi
 
-    local running status health streak
-    running="$(inspect_field "$name" '{{.State.Running}}')"
     status="$(inspect_field "$name" '{{.State.Status}}')"
+    case "$status" in
+        restarting|paused) return 0 ;; # policy working / operator hold
+    esac
+
+    running="$(inspect_field "$name" '{{.State.Running}}')"
     if [[ "$running" != "true" ]]; then
-        # Exited/crashed records: the restart policy should have handled
-        # these, so a lingering one is itself the anomaly. "restarting" is
-        # the policy visibly working — hands off; "paused" is an operator
-        # hold — hands off too.
-        case "$status" in
-            restarting|paused) return 0 ;;
-            *) recreate "$svc" "$name" "not running (status $status)" ;;
-        esac
-        return $?
+        # Exited/crashed records with a live sibling: the restart policy
+        # should have handled these, so a lingering one is itself the
+        # anomaly. No live siblings means the whole stack is down on
+        # purpose — hands off as well.
+        if sibling_live "$svc"; then
+            recreate "$svc" "$name" "not running (status $status)"
+            return $?
+        fi
+        return 0
+    fi
+
+    read -r health streak < <(health_of "$name"; echo)
+    health="${health:-none}"
+    streak="${streak:-0}"
+    if [[ "$health" == "starting" ]]; then
+        # Boot in progress: refused execs and failing checks are the process
+        # still coming up, not staleness. Note this is the *health* state,
+        # not .State.Status (which reads "running" throughout): it resolves
+        # to healthy/unhealthy on its own past the start period, and
+        # unhealthy is handled below.
+        return 0
     fi
 
     # Running per the record: prove the process is really there. A refused
     # exec on a "running" container is the #644 signature — conmon died with
-    # the process and podman never noticed.
-    # A refused exec is the liveness proof against a "running" record —
-    # but one refusal can be a transient socket hiccup, and recreating on
-    # it churns a healthy container to heal nothing. Probe twice a few
-    # seconds apart (EXEC_RETRY_DELAY, default 5): the #644 signature —
-    # conmon dead with the process — fails both instantly, while one
-    # success means alive.
+    # the process and podman never noticed — but one refusal can be a
+    # transient socket hiccup, and recreating on it churns a healthy
+    # container to heal nothing. Probe twice a few seconds apart
+    # (EXEC_RETRY_DELAY, default 5): the signature fails both instantly,
+    # while one success means alive.
     if ! podman exec "$name" true >/dev/null 2>&1; then
         sleep "${EXEC_RETRY_DELAY:-5}"
         if ! podman exec "$name" true >/dev/null 2>&1; then
@@ -164,6 +193,9 @@ check_service() {
     read -r health streak < <(health_of "$name"; echo)
     health="${health:-none}"
     streak="${streak:-0}"
+    # UNHEALTHY_STREAK is a backstop for non-healthy states outside the
+    # normal boot path (boots are covered by the "starting" skip above):
+    # "unhealthy" already implies retries exhausted.
     if [[ "$health" != "healthy" && "$health" != "none" ]] && (( streak >= UNHEALTHY_STREAK )); then
         recreate "$svc" "$name" "health $health (failing streak $streak)"
         return $?
@@ -174,11 +206,18 @@ check_service() {
 check() {
     command -v podman >/dev/null 2>&1 || { warn "podman not found — skipping container check."; return 1; }
     mkdir -p "$RUN_DIR"
-    local svc rc=0
-    for svc in $SERVICES; do
-        check_service "$svc" || rc=1
-    done
-    return "$rc"
+    {
+        # One check at a time: a stale run sleeps (EXEC_RETRY_DELAY) and
+        # recreates (rm + up can exceed the minute), so without this the
+        # next cron overlaps it against the same service. Skip-if-running,
+        # mirroring sysmon.sh record.
+        flock -n 9 || { log "previous check still running — skipping."; return 0; }
+        local svc rc=0
+        for svc in $SERVICES; do
+            check_service "$svc" || rc=1
+        done
+        return "$rc"
+    } 9>"$RUN_DIR/container-watchdog.lock"
 }
 
 # ── Cron management (mirrors sysmon.sh) ───────────────────

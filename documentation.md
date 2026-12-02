@@ -145,7 +145,7 @@ T3/opencode talks directly to OpenCode Go (`https://opencode.ai/zen/go/v1`) usin
 
 ## Stack Lifecycle (Podman)
 
-All container management is orchestrated through [`scripts/hermes.sh`](scripts/hermes.sh), backed by [`docker/docker-compose.yml`](docker/docker-compose.yml). Run the commands through the script, not the parenthesised spellings: the script's `podman_compose()` wrapper adds `--env-file .env -f docker/docker-compose.yml` from the repo root, and the bare `podman-compose` spellings below fail everywhere without those flags.
+All container management is orchestrated through [`scripts/hermes.sh`](scripts/hermes.sh), backed by [`docker/docker-compose.yml`](docker/docker-compose.yml). Run the commands through the script, not the parenthesised spellings: the script's `podman_compose()` wrapper adds `--env-file .env -f docker/docker-compose.yml` from the repo root, and the bare `podman-compose` spellings below fail wherever secrets are interpolated (`up`/`build`) without those flags — read-only ones (`down`/`ps`) work as written.
 
 ### `init`
 1. Verifies host dependencies (podman, compose, python3, curl, cron) and installs missing requirements.
@@ -157,6 +157,8 @@ All container management is orchestrated through [`scripts/hermes.sh`](scripts/h
 ### `container-watchdog` (every minute, via cron)
 
 Podman can report a dead container as `Up (healthy)` (#644): when the process exits and conmon dies with it, no exit file is written, `restart: unless-stopped` is never evaluated, and the health check fails forever against a container that no longer exists. [`scripts/container-watchdog.sh`](scripts/container-watchdog.sh) `check` runs every minute and force-recreates a long-running service (`health-api`, `proxy` — the one-shot `retention` job is excluded) whose record is wrong: running-but-`podman exec`-refused (process gone), health non-healthy past the failing-streak bar, or exited/missing while a sibling service still exists (a bare `podman stop` leaves an exited record; `hermes.sh stop`/`clean` remove everything and read as intentionally down). Recreate is `podman rm -f <name>` + `podman-compose --env-file .env -f docker/docker-compose.yml up -d <service>` from the repo root (the `podman_compose()` wrapper in [`scripts/lib/common.sh`](scripts/lib/common.sh) supplies those flags — without `--env-file`, compose reads `.env` from `docker/` and every secret falls back empty): plain `up -d` keeps a stale-"running" record, so the record has to go first. Findings land in `run/container-watchdog.log`; a healthy run is silent. Both services are expected to be always up: a lone `podman stop` is recreated within a minute by design, so take the stack down with `hermes.sh stop` for maintenance.
+
+The cron installs on `hermes.sh init` (or immediately via `scripts/container-watchdog.sh install`) — `start`/`restart` never install it, so existing hosts need one of those two before the watchdog is live.
 
 ### `start`
 1. Starts the compose stack in detached mode, rebuilding changed layers and
