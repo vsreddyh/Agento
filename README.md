@@ -126,9 +126,9 @@ podman-compose --env-file .env -f docker/docker-compose.yml logs -f health-api  
 | Command | Action |
 |---|---|
 | `./scripts/hermes.sh init` | Self-installs host deps (curl, podman + compose, python3, cron), builds images, creates the exports dir, sets up cron. Container harness only — never installs the opencode CLI. |
-| `./scripts/hermes.sh start` | Starts all services (`podman-compose up -d --build --force-recreate`, plain `up -d` with `NO_BUILD=1`) and runs retention once. |
+| `./scripts/hermes.sh start` | Starts all services (`podman-compose --env-file .env -f docker/docker-compose.yml up -d --build --force-recreate`, plain `up -d` with `NO_BUILD=1`) and runs retention once. |
 | `./scripts/hermes.sh stop` | Shuts down the stack (`podman-compose down`). |
-| `./scripts/hermes.sh restart` | Rebuilds changed layers and recreates containers in place (`up -d --build --force-recreate`) — not a stop-then-start. |
+| `./scripts/hermes.sh restart` | Rebuilds changed layers and recreates containers in place (`podman-compose --env-file .env -f docker/docker-compose.yml up -d --build --force-recreate`) — not a stop-then-start. |
 | `./scripts/hermes.sh status` | Displays container health and published ports (`podman-compose ps`). |
 | `./scripts/hermes.sh clean` | **Destructive.** Wipes containers, volumes, `run/`, and the retention/sysmon/container-watchdog cron entries. Remote MongoDB and every tracked file are untouched. |
 
@@ -136,7 +136,7 @@ podman-compose --env-file .env -f docker/docker-compose.yml logs -f health-api  
 
 ## Development Mode
 
-All services read the same root `.env`, so a dev checkout just points `MONGODB_URI` at a separate Atlas database (or a throwaway `MONGODB_DB` name) — no local MongoDB container, no profile switching. Which direction wins depends on the entry point: an **exported** value beats `.env` for the MCP servers, while `./scripts/hermes.sh` / `./scripts/retention.sh` / `./scripts/sysmon.sh` let `.env` win — [documentation.md → Development Mode Isolation](documentation.md#development-mode-isolation).
+All services read the same root `.env`, so a dev checkout just points `MONGODB_URI` at a separate Atlas database (or a throwaway `MONGODB_DB` name) — no local MongoDB container, no profile switching. Which direction wins depends on the entry point: an **exported** value beats `.env` for the MCP servers, while `./scripts/hermes.sh` / `./scripts/retention.sh` / `./scripts/sysmon.sh` / `./scripts/container-watchdog.sh` let `.env` win — [documentation.md → Development Mode Isolation](documentation.md#development-mode-isolation).
 
 ---
 

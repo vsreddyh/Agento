@@ -156,6 +156,11 @@ try:
             if len(parts) == 5:
                 crows[parts[1]] = parts
     if crows:
+        # bad = samples needing attention, not samples the watchdog would
+        # act on: "unhealthy" (or a stopped container) wants a look, and so
+        # does "none"/"missing" (no health data — rare, both services define
+        # healthchecks). The watchdog deliberately leaves running/none alone
+        # (no failing signal; the exec probe is its only check there).
         lines += ["", "containers (last sample + non-healthy samples today):"]
         with open(cfile) as fh:
             allrows = [l.rstrip("\n").split("\t") for l in fh]

@@ -27,6 +27,10 @@ set -euo pipefail
 #     intentionally down and is left alone — as is a fully stopped stack
 #     where no sibling is running).
 #
+# A container with no health data at all ("none") never triggers the streak
+# path — there is no failing signal to act on, and the exec probe above is
+# its only liveness check.
+#
 # Both services are expected to be always up: stopping one alone for
 # maintenance is recreated within a minute by design — take the whole stack
 # down with `hermes.sh stop` instead.
@@ -45,7 +49,9 @@ set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 COMPOSE="$REPO/docker/docker-compose.yml"
-RUN_DIR="$REPO/run"
+# Overridable for tests (a temp dir keeps the fake-run state, lock and log
+# off the live ones).
+RUN_DIR="${RUN_DIR:-$REPO/run}"
 # Overridable for tests (a fake podman + temp log keep the live log clean).
 LOG_FILE="${LOG_FILE:-$RUN_DIR/container-watchdog.log}"
 
@@ -94,26 +100,46 @@ recreate() {
     fi
 }
 
-# sibling_live <service> — true when another long-running service is
-# genuinely up: a running record whose status is not transitional. A
-# sibling mid-restart (or paused, held, or being created) does NOT count —
-# otherwise the watchdog would run its own `rm -f + up -d` concurrently
-# with compose's recreate during `hermes.sh restart`. No live siblings means
-# the whole stack is down on purpose (or mid-deploy with nothing yet up):
-# leave alone.
+# service_live <service> — the record exists, claims running, and is not
+# in a transitional or held status: restarting (policy working), paused
+# (operator hold), created/removing (compose mid-operation). This is the
+# liveness half of every decision here.
+service_live() {
+    local svc="$1" name running status
+    name="$(compose_container_for "$svc")"
+    [[ -n "$name" ]] || return 1
+    running="$(inspect_field "$name" '{{.State.Running}}')"
+    [[ "$running" == "true" ]] || return 1
+    status="$(inspect_field "$name" '{{.State.Status}}')"
+    case "$status" in
+        restarting|paused|created|removing) return 1 ;;
+    esac
+    return 0
+}
+
+# sibling_live <service> — another long-running service is live: the stack
+# is up, so this service being gone is an anomaly, not maintenance. No live
+# siblings means the whole stack is down (or mid-deploy with nothing yet
+# up): leave alone.
 sibling_live() {
-    local svc="$1" other name running status
+    local svc="$1" other
     for other in $SERVICES; do
         [[ "$other" == "$svc" ]] && continue
-        name="$(compose_container_for "$other")"
-        [[ -z "$name" ]] && continue
-        running="$(inspect_field "$name" '{{.State.Running}}')"
-        [[ "$running" != "true" ]] && continue
-        status="$(inspect_field "$name" '{{.State.Status}}')"
-        case "$status" in
-            restarting|paused|created|removing) continue ;;
-        esac
-        return 0
+        if service_live "$other"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+# any_live — at least one long-running service is live. Drives the state
+# file below.
+any_live() {
+    local svc
+    for svc in $SERVICES; do
+        if service_live "$svc"; then
+            return 0
+        fi
     done
     return 1
 }
@@ -225,13 +251,22 @@ check_service() {
     streak="${streak:-0}"
     # UNHEALTHY_STREAK is a backstop for non-healthy states outside the
     # normal boot path (boots are covered by the "starting" skip above):
-    # "unhealthy" already implies retries exhausted.
+    # "unhealthy" already implies retries exhausted. A running container
+    # with no health data at all ("none") is hands-off here too — there is
+    # no failing signal to act on, and the exec probe above remains its
+    # only liveness check.
     if [[ "$health" != "healthy" && "$health" != "none" ]] && (( streak >= UNHEALTHY_STREAK )); then
         recreate "$svc" "$name" "health $health (failing streak $streak)"
         return $?
     fi
     return 0
 }
+
+# State file recording the last observed stack state ("up" or "down"):
+# transitions log one line, steady states stay silent, so a dual crash
+# (or a deliberate full stop) leaves exactly one line — diagnosable
+# instead of silent — and recovery logs one more.
+STATE_FILE="$RUN_DIR/container-watchdog.state"
 
 check() {
     command -v podman >/dev/null 2>&1 || { warn "podman not found — skipping container check."; return 1; }
@@ -242,10 +277,26 @@ check() {
         # next cron overlaps it against the same service. Skip-if-running,
         # mirroring sysmon.sh record.
         flock -n 9 || { log "previous check still running — skipping."; return 0; }
-        local svc rc=0
+        local svc rc=0 prev cur
         for svc in $SERVICES; do
             check_service "$svc" || rc=1
         done
+        prev="$(cat "$STATE_FILE" 2>/dev/null || true)"
+        if any_live; then
+            cur=up
+        else
+            cur=down
+        fi
+        # First run only establishes the baseline silently; only a change
+        # between two known states is news.
+        if [[ -n "$prev" && "$prev" != "$cur" ]]; then
+            if [[ "$cur" == "up" ]]; then
+                log "stack live again — resuming checks"
+            else
+                log "no live services — leaving the stack alone until one returns"
+            fi
+        fi
+        printf '%s\n' "$cur" >"$STATE_FILE"
         return "$rc"
     } 9>"$RUN_DIR/container-watchdog.lock"
 }
