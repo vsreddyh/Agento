@@ -115,17 +115,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * Clears a recorded sync failure once fresher data proves the server is
-     * back (#643): a successful summary fetch after a 5xx must not leave the
-     * old FAILED card next to fresh cards. Only server-side failures are
-     * cleared — a provider-side one (Health Connect never reached) says
-     * nothing about the server, so it stays until the next sync. Never
-     * touches an in-flight ("syncing…") or success ("OK …") result.
+     * Clears a recorded sync failure once the incident it reports demonstrably
+     * recovers (#643): [summaryError] is the summary failure showing when a
+     * fetch now succeeds, so a sync failure for the same incident goes with
+     * it instead of lingering next to fresh cards until the next Sync now.
+     * Anything else — a sync-only failure with a healthy summary, a different
+     * incident, an in-flight or success result — is left for the next sync to
+     * overwrite, since a GET success says nothing about it.
      */
-    fun clearSyncError() {
-        val failure = syncFailureOf(_state.value.lastResult)
-        if (failure.isNotEmpty() && !isHealthConnectFailure(failure)) {
-            _state.value = _state.value.copy(lastResult = "")
+    fun clearSyncErrorFor(summaryError: String) {
+        val cleared = clearedSyncResult(_state.value.lastResult, summaryError)
+        if (cleared != _state.value.lastResult) {
+            _state.value = _state.value.copy(lastResult = cleared)
         }
     }
 
@@ -156,19 +157,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
 /**
  * The sync failure without the view-model stamp (#643): "" when the result
- * is not a failure at all ("syncing…", "OK …", blank). Both stamp shapes
- * ("FAILED — " from syncNow/onSyncError and bare "FAILED " kept for older
- * writes) strip to the message the screens headline.
+ * is not a failure at all ("syncing…", "OK …", blank, or a bare stamp with
+ * no message). Both stamp shapes ("FAILED — " from syncNow/onSyncError and
+ * bare "FAILED " kept for older writes) strip to the message the screens
+ * headline.
  */
 internal fun syncFailureOf(lastResult: String): String {
     if (!lastResult.startsWith("FAILED")) return ""
-    return lastResult.removePrefix("FAILED — ").removePrefix("FAILED ")
+    return lastResult.removePrefix("FAILED — ").removePrefix("FAILED ").removePrefix("FAILED")
 }
 
 /**
  * Provider-side sync failures never reached the server, so they must not
  * headline as a server problem (#643): they render as plain text naming
- * Health Connect, and a server-side recovery must not clear them.
+ * Health Connect.
  */
 internal fun isHealthConnectFailure(stripped: String): Boolean =
     stripped.startsWith("Health Connect")
+
+/**
+ * Whether [syncFailure] (already unstamped, see [syncFailureOf]) and
+ * [summaryError] report the same incident (#643).
+ *
+ * Compared by friendly headline, not raw text: the summary GET and the sync
+ * POST format the same HTTP failure differently ("HTTP 500: <body>" vs the
+ * bare body), so string equality never matches. A generic headline never
+ * matches either: two unclassifiable failures sharing it are different
+ * Details, not one incident.
+ */
+internal fun sameIncident(syncFailure: String, summaryError: String): Boolean {
+    if (syncFailure.isEmpty() || summaryError.isEmpty()) return false
+    val title = friendlyError(syncFailure).title
+    return title != GENERIC_ERROR_TITLE && title == friendlyError(summaryError).title
+}
+
+/**
+ * The sync result to keep after a summary fetch that failed with
+ * [summaryError] now succeeds (#643): "" when the recorded failure reports
+ * the same incident (it demonstrably recovered), the result untouched
+ * otherwise — a sync-only failure, a different incident, an in-flight or
+ * success result all stay for the next sync to overwrite.
+ */
+internal fun clearedSyncResult(lastResult: String, summaryError: String): String =
+    if (sameIncident(syncFailureOf(lastResult), summaryError)) "" else lastResult

@@ -66,17 +66,20 @@ internal fun HealthScreen(
         // Silent reloads (post-sync) never touch busy: they must neither
         // hide an in-flight manual load nor clear its flag early (which
         // would re-enable Refresh mid-fetch and allow duplicate calls).
+        // Snapshot the failure showing now, before the reset below: the
+        // success path clears a recorded sync failure only for this same
+        // incident (#643), and by the time the page lands `error` is gone.
+        val recoveringFrom = error
         if (!silent) { busy = true; error = "" }
         scope.launch {
             val today = java.time.LocalDate.now(IST).toString()
             HealthApi(context).dailySummary(today).fold(
                 // Any success clears the error: a silent post-sync fetch
-                // must not leave a stale ErrorCard next to fresh cards. It
-                // also clears a recorded server-side sync failure (#643):
-                // the fetch reaching the server proves it is back, so the
-                // nested FAILED card must go with the top one rather than
-                // lingering until the next Sync now.
-                onSuccess = { day = it; loaded = true; error = ""; model.clearSyncError() },
+                // must not leave a stale ErrorCard next to fresh cards. A
+                // recorded sync failure for the same incident goes with it
+                // (#643) instead of lingering until the next Sync now —
+                // anything else stays for the next sync to overwrite.
+                onSuccess = { day = it; loaded = true; error = ""; model.clearSyncErrorFor(recoveringFrom) },
                 onFailure = { e ->
                     error = e.message ?: e.javaClass.simpleName
                     loaded = true
@@ -163,12 +166,14 @@ internal fun HealthScreen(
                             color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                         )
                     } else if (showNestedSyncCard(syncFailure, error)) {
-                        // One error surface (#643): while the summary error
-                        // card above is up, the same incident is already
-                        // reported with its own Retry — a second identical
-                        // card here would double-report it with no way to act.
-                        // Its Retry re-runs the sync (same gate as Sync now:
-                        // never a second run mid-sync or mid-load).
+                        // One error surface per incident (#643): while the
+                        // summary card above reports this same failure with
+                        // its own Retry, a second identical card here would
+                        // double-report it with no way to act. A different
+                        // incident stays visible — its Details prescribe a
+                        // different fix. Its Retry re-runs the sync (same
+                        // gate as Sync now: never a second run mid-sync or
+                        // mid-load).
                         ErrorCard(
                             raw = syncFailure,
                             onRetry = { model.syncNow() }.takeIf { !sync.syncing && !busy },
@@ -388,13 +393,15 @@ private fun formatHealthDay(day: String): String =
  * Whether the Sync card shows its own FAILED card for [syncFailure] (already
  * unstamped, see [syncFailureOf]) while [summaryError] is showing (#643).
  *
- * One error surface: while the summary card above reports the incident with
- * its own Retry, a second identical card here would double-report it with no
- * way to act — so it is suppressed. Provider-side failures never reach a
- * card either way (they render as plain Health Connect text).
+ * One error surface per incident: while the summary card above reports this
+ * same failure (see [sameIncident]) with its own Retry, a second identical
+ * card here would double-report it with no way to act — so it is suppressed.
+ * A different incident stays visible with its own Details. Provider-side
+ * failures never reach a card either way (they render as plain Health
+ * Connect text).
  */
 internal fun showNestedSyncCard(syncFailure: String, summaryError: String): Boolean =
-    syncFailure.isNotEmpty() && !isHealthConnectFailure(syncFailure) && summaryError.isEmpty()
+    syncFailure.isNotEmpty() && !sameIncident(syncFailure, summaryError)
 
 /** One titled card on the Health page. */
 @Composable

@@ -194,13 +194,20 @@ fun Modifier.contentWidth(wc: WindowClass): Modifier = when (wc) {
 /** Human headline + next step for a raw technical failure. */
 data class FriendlyError(val title: String, val nextStep: String)
 
+/**
+ * Headline for failures no arm classifies (#643): the same-incident check
+ * treats this title as "unknown", so two unclassifiable failures never read
+ * as one incident with different Details.
+ */
+internal const val GENERIC_ERROR_TITLE = "Something went wrong"
+
 fun friendlyError(raw: String): FriendlyError {
     val r = raw.trim()
     val low = r.lowercase()
     fun has(vararg needles: String) = needles.any { it in low }
     return when {
         r.isEmpty() -> FriendlyError(
-            "Something went wrong",
+            GENERIC_ERROR_TITLE,
             "Please try again.",
         )
         has("server url not configured", "server not configured", "not configured — see settings") -> FriendlyError(
@@ -298,7 +305,7 @@ fun friendlyError(raw: String): FriendlyError {
             )
         }
         else -> FriendlyError(
-            "Something went wrong",
+            GENERIC_ERROR_TITLE,
             "Please try again. Details below can help diagnose it.",
         )
     }
