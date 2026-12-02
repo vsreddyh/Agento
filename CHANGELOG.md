@@ -11,8 +11,9 @@ see GitHub Releases for older notes.
 ## [9.21.9]
 - **Home: scrollable charts now say they scroll (#652).**
   The 30-day spend and 7-day completions charts keep their swipeable
-  columns, but a trailing-edge fade over the card surface now hints that
-  more bars sit off-screen, instead of reading as a truncated chart.
+  columns, but now open on the newest bars with an edge fade hinting at
+  more bars in that direction (the hint hides once an edge is reached),
+  instead of reading as a truncated chart.
 
 ## [9.21.8]
 - **Home: weight trend no longer blank for non-daily weigh-ins (#651).**
