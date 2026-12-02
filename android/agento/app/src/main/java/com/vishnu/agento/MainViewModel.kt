@@ -157,9 +157,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
 /**
  * Whether [lastResult] is a stamped sync failure at all (#643), as opposed
- * to an in-flight ("syncing…"), success ("OK …") or idle ("") result. Only
- * the exact stamp shapes count ("FAILED", "FAILED " and "FAILED — ");
- * anything else starting with those letters is not a stamped result.
+ * to an in-flight ("syncing…"), success ("OK …") or idle ("") result. Counts
+ * the bare stamps ("FAILED", "FAILED ", "FAILED —") and anything carrying a
+ * stamped prefix ("FAILED …", "FAILED — …"); anything else starting with
+ * those letters (e.g. "FAILEDfoo") is not a stamped result.
  */
 internal fun isFailureRecord(lastResult: String): Boolean =
     lastResult == "FAILED" || lastResult.startsWith("FAILED ") || lastResult.startsWith("FAILED —")

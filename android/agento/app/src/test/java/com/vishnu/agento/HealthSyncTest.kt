@@ -51,6 +51,16 @@ class HealthSyncTest {
     }
 
     @Test
+    fun `success keeps its body unprefixed`() {
+        // The status prefix is failure-only: success already stamps its code
+        // ("OK (200) — …"), so prefixing would duplicate it and eat payload.
+        assertEquals("{\"status\":\"ok\"}", syncResultMessage(true, 200, "{\"status\":\"ok\"}"))
+        assertEquals("", syncResultMessage(true, 200, null))
+        assertEquals("HTTP 500: boom", syncResultMessage(false, 500, "boom"))
+        assertEquals("HTTP 500", syncResultMessage(false, 500, null))
+    }
+
+    @Test
     fun `a blank record renders nothing and survives recovery`() {
         // No message to headline or match: like the old blank-ErrorCard
         // early return it stays invisible (never a leaked stamp) until the

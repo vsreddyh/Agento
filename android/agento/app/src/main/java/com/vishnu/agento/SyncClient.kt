@@ -110,7 +110,7 @@ class SyncClient(context: Context) {
                 SyncResult(
                     success = response.isSuccessful,
                     statusCode = response.code,
-                    message = syncErrorMessage(response.code, response.body?.string()),
+                    message = syncResultMessage(response.isSuccessful, response.code, response.body?.string()),
                 )
             }
         } catch (e: Exception) {
@@ -118,6 +118,15 @@ class SyncClient(context: Context) {
         }
     }
 }
+
+/**
+ * Message for a sync POST result (#643): the body (bounded) on success, the
+ * status-prefixed error on failure (see [syncErrorMessage]). Success keeps
+ * its old shape — the prefix would only duplicate the status the view model
+ * already stamps ("OK (200) — …").
+ */
+internal fun syncResultMessage(successful: Boolean, statusCode: Int, body: String?): String =
+    if (successful) body?.take(500) ?: "" else syncErrorMessage(statusCode, body)
 
 /**
  * Message for a sync POST result (#643): the body (bounded) when the server
