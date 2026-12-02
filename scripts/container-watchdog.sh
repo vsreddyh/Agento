@@ -70,19 +70,9 @@ log() {
     echo "$(date '+%F %T') container-watchdog: $*" >>"$LOG_FILE"
 }
 
-# container_for <service> — project-scoped compose lookup (see
-# compose_container_for in lib/common.sh): never another checkout's
-# same-named service.
-container_for() {
-    compose_container_for "$1"
-}
-
-# Shared podman-inspect helpers (inspect_field, health_of) live in
-# lib/common.sh, so the watchdog and sysmon read a container the same way.
-container_for() {
-    compose_container_for "$1"
-}
-
+# Shared podman helpers (compose_container_for, inspect_field, health_of)
+# live in lib/common.sh, so the watchdog and sysmon read a container the
+# same way.
 # recreate <service> <container-or-empty> <reason> — drop the (possibly
 # stale) record, then let compose bring exactly this service back. `up -d`
 # alone would keep a stale-"running" record (config unchanged), so the
@@ -126,7 +116,7 @@ sibling_live() {
 # the healthy signal, matching sysmon.sh record).
 check_service() {
     local svc="$1" name status running health streak
-    name="$(container_for "$svc")"
+    name="$(compose_container_for "$svc")"
     if [[ -z "$name" ]]; then
         # No record at all: a live sibling means the stack is up and this
         # one is unexpectedly gone (recreate); no live siblings means the
