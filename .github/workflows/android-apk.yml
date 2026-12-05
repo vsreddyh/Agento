@@ -62,7 +62,10 @@ jobs:
       # build numbers; versionCode derives from semver in Gradle. The tag is
       # the publish switch: a branch push never releases, and a tag whose
       # name disagrees with VERSION fails here instead of publishing a
-      # mislabeled build (`git tag -d` + retag is the fix).
+      # mislabeled build. If the bad tag was already pushed, delete it on
+      # the remote too before retagging: `git push origin
+      # :refs/tags/agento-v<version>` (a plain re-push is rejected because
+      # the remote tag still points at the old commit).
       - name: Resolve version
         id: version
         run: |
