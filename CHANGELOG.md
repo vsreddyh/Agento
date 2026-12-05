@@ -8,6 +8,17 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [9.22.0]
+- **Releases now ship from a version tag, in per-ABI APKs (#659).**
+  Merging to `main` only runs tests and lint; pushing `agento-v<version>`
+  cuts the GitHub Release, so nothing reaches users until you say so. Each
+  release carries an APK per ABI (arm64-v8a, armeabi-v7a, x86_64, x86) plus
+  a universal fallback, and **Check for updates** now downloads the build
+  for your phone's architecture (falling back to the universal APK) instead
+  of the all-in-one file. The universal build is also published under the
+  old `agento-<version>-release.apk` name, so installs from 9.21.x and
+  earlier can still update.
+
 ## [9.21.9]
 - **Home: scrollable charts now say they scroll (#652).**
   The 30-day spend and 7-day completions charts keep their swipeable

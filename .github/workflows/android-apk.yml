@@ -1,8 +1,17 @@
 name: Android APK
 
+# Releases are cut by TAG PUSH, like Daily_Gita: merging to main only runs
+# tests + lint. Pushing `agento-v<version>` (which must equal
+# android/agento/VERSION) builds, verifies and publishes the Release, so
+# /releases/latest only moves when a human decides to ship.
+#
+# The release carries per-ABI APKs plus a universal fallback. A compat copy
+# of the universal APK is published under the pre-split name too, so clients
+# from <= 9.21.x (which only look for "release") can still update.
 on:
   push:
     branches: [main]
+    tags: ["agento-v*"]
     paths:
       - "android/**"
       - "CHANGELOG.md"
@@ -50,19 +59,32 @@ jobs:
       # Single source of truth: android/agento/VERSION (read by Gradle too —
       # no fallbacks anywhere, so tag, release, and APK can never disagree).
       # Version-only scheme: tag agento-v<version> (e.g. agento-v0.3.0), no
-      # build numbers; versionCode derives from semver in Gradle. Same-version
-      # rebuilds upsert the existing Release.
+      # build numbers; versionCode derives from semver in Gradle. The tag is
+      # the publish switch: a branch push never releases, and a tag whose
+      # name disagrees with VERSION fails here instead of publishing a
+      # mislabeled build (`git tag -d` + retag is the fix).
       - name: Resolve version
         id: version
         run: |
           NAME=$(cat VERSION)
+          TAG="agento-v${NAME}"
+          RELEASE=false
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            if [ "${GITHUB_REF_NAME}" != "$TAG" ]; then
+              echo "::error::tag ${GITHUB_REF_NAME} does not match android/agento/VERSION (${TAG}) — bump VERSION and move the tag, or delete the tag"
+              exit 1
+            fi
+            RELEASE=true
+          fi
           echo "version_name=$NAME" >> "$GITHUB_OUTPUT"
-          echo "tag=agento-v${NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "is_release=$RELEASE" >> "$GITHUB_OUTPUT"
 
       # Release notes are human-written in the root CHANGELOG.md (no
       # auto-generated commit hashes): extract the `## [x.y.z]` section for
       # this version. Fails the job when the section is missing, so a
-      # release can never ship without a proper changelog entry.
+      # release can never ship without a proper changelog entry — and the
+      # same check gates PRs, before the version tag exists.
       - name: Extract changelog
         id: changelog
         run: |
@@ -115,12 +137,6 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      # main runs the full pipeline (tests + lint + release APK); branches/PRs
-      # run tests + lint only (faster CI — dexing/packaging is the slowest
-      # phase, and release signing stays on main). The verify step below
-      # (main-only) enforces that the built APK filename matches the
-      # resolved version.
-
       # The task response contract is versioned on BOTH sides (#185): the
       # server's TaskContractVersion (internal/tasks/store.go) and the app's
       # TASK_CONTRACT_VERSION (TaskDomain.kt). The runtime version check warns
@@ -157,18 +173,20 @@ jobs:
           echo "Task create keys match: $(echo "$KT_KEYS" | tr '\n' ' ')"
 
       # Tests and lint share ONE Gradle invocation (one daemon instead of one
-      # per task). main additionally assembles the release APK; branches/PRs
-      # skip assemble — dexing/packaging is ~2min of CPU-bound work and the
-      # PR gate is tests + lint. A failing test still fails fast — later tasks
-      # in the same invocation don't run. Unit tests (#162) stay on the debug
-      # variant because tests are variant-independent — the point is to gate
-      # the merge, not the release artifact. Lint (#177) runs on the same
-      # variant the build uses (release-only issues must not slip through on
-      # main). Errors fail the job; both reports upload unconditionally so
-      # warnings are read, not buried.
-      - name: Run tests and lint (build APK on main)
+      # per task). A failing test still fails fast — later tasks in the same
+      # invocation don't run. Unit tests (#162) stay on the debug variant
+      # because tests are variant-independent — the point is to gate the
+      # merge, not the release artifact. Lint (#177) runs on the same
+      # variant the release build uses (release-only issues must not slip
+      # through on a tag). Errors fail the job; both reports upload
+      # unconditionally so warnings are read, not buried.
+      #
+      # Tag pushes (the publish switch) additionally assemble the per-ABI
+      # release APKs; main and PRs stop at tests + lint, since dexing and
+      # packaging are the slowest phase and only a tag actually ships.
+      - name: Run tests and lint (build APKs on tags)
         run: |
-          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+          if [ "${{ steps.version.outputs.is_release }}" = "true" ]; then
             KEYSTORE_PASSWORD="${{ secrets.KEYSTORE_PASSWORD }}" \
             KEY_ALIAS="${{ secrets.KEY_ALIAS }}" \
             KEY_PASSWORD="${{ secrets.KEY_PASSWORD }}" \
@@ -198,18 +216,28 @@ jobs:
           path: android/agento/app/build/reports/lint-results-*
           if-no-files-found: error
 
-      # Fails the job if Gradle's output filename doesn't match the release
-      # version — a drift here must never publish a mislabeled Release.
-      # main-only: branches/PRs build no APK.
-      - name: Verify version consistency
-        if: github.ref == 'refs/heads/main'
+      # Fails the job unless every expected APK exists under the split
+      # names, then adds the pre-split compat copy (universal bytes under
+      # `agento-<version>-release.apk`) that installed <= 9.21.x clients
+      # require. Tag-only: branch pushes build no APK.
+      - name: Verify version consistency and add legacy APK name
+        if: steps.version.outputs.is_release == 'true'
         run: |
-          EXPECTED="agento-${{ steps.version.outputs.version_name }}"
-          test -f "app/build/outputs/apk/release/$EXPECTED-release.apk"
-          echo "Version consistent: $EXPECTED"
+          V="${{ steps.version.outputs.version_name }}"
+          OUT="app/build/outputs/apk/release"
+          for ABI in arm64-v8a armeabi-v7a x86_64 x86 universal; do
+            FILE="$OUT/agento-$V-$ABI-release.apk"
+            if [ ! -f "$FILE" ]; then
+              echo "::error::expected $FILE — split output naming drifted from the release scheme"
+              ls -l "$OUT" || true
+              exit 1
+            fi
+          done
+          cp "$OUT/agento-$V-universal-release.apk" "$OUT/agento-$V-release.apk"
+          echo "Version consistent: $V (4 ABIs + universal + legacy compat name)"
 
-      - name: Upload release APK
-        if: github.ref == 'refs/heads/main'
+      - name: Upload release APKs
+        if: steps.version.outputs.is_release == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: agento-${{ steps.version.outputs.version_name }}-release
@@ -223,14 +251,14 @@ jobs:
       # prefix as the upload path below). #642 added this upload, so 9.21.2
       # is the first mapping artifact the workflow publishes (9.21.1 emitted
       # none — shrinking was off). `warn` keeps a build that ships without
-      # one from failing here. Main-only like the APK it describes.
+      # one from failing here. Tag-only like the APKs it describes.
       #
       # Retrace a captured stack, with r8.jar from the Gradle cache
       # (`find ~/.gradle/caches -name 'r8-*.jar' | head -1`):
       #   java -cp r8.jar com.android.tools.r8.retrace.Retrace \
       #     mapping.txt stack.txt
       - name: Upload R8 mapping
-        if: github.ref == 'refs/heads/main'
+        if: steps.version.outputs.is_release == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: agento-${{ steps.version.outputs.version_name }}-mapping
@@ -238,13 +266,14 @@ jobs:
           retention-days: 30
           if-no-files-found: warn
 
-      # Publishes the release APK under the repo's Releases page with the
-      # CHANGELOG.md section for this version as the notes (human-written —
-      # no commit hashes). Only main-branch pushes cut a release so
-      # /releases/latest always points at the newest main build; PR/branch
-      # builds stop at artifacts above.
+      # Publishes the Release with the CHANGELOG.md section as notes
+      # (human-written — no commit hashes). ASSET ORDER MATTERS: the compat
+      # `-release.apk` is listed first because <= 9.21.x picks the first
+      # asset whose name contains "release"; listing splits first would
+      # hand an old client another architecture's APK. New clients name the
+      # exact asset (`-<abi>-` then `-universal-`) and never guess.
       - name: Publish GitHub Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: steps.version.outputs.is_release == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.version.outputs.tag }}
@@ -253,10 +282,23 @@ jobs:
           body: |
             ## Agento `${{ steps.version.outputs.version_name }}`
 
-            Install `agento-${{ steps.version.outputs.version_name }}-release.apk` on your phone — or tap **Check for updates** in Agento → Settings to pull it in-app.
+            **Download the APK that matches your phone** — arm64-v8a for almost
+            every device made in the last decade, armeabi-v7a for older 32-bit
+            phones, x86_64/x86 for emulators. Not sure? Take
+            `agento-${{ steps.version.outputs.version_name }}-universal-release.apk`,
+            which works everywhere. `-release.apk` is the same universal build
+            under the old name for older clients.
+
+            Or tap **Settings → App updates → Check for updates** in Agento and
+            it will pick the right one for you.
 
             ### Changes
 
             ${{ steps.changelog.outputs.notes }}
           files: |
-            android/agento/app/build/outputs/apk/release/*.apk
+            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-release.apk
+            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-universal-release.apk
+            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-arm64-v8a-release.apk
+            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-armeabi-v7a-release.apk
+            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-x86_64-release.apk
+            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-x86-release.apk
