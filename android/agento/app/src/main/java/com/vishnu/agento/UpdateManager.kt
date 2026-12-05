@@ -82,6 +82,45 @@ object UpdateManager {
         }
     }
 
+    /**
+     * Picks the installable APK asset for a release.
+     *
+     * Asset layout since 9.22.0 (tag-driven releases, per-ABI splits):
+     *   agento-<version>-<abi>.apk      (one per ABI)
+     *   agento-<version>-universal.apk  (all ABIs)
+     *   agento-<version>-release.apk    (compat copy = universal, for
+     *                                    clients <= 9.21.x)
+     *
+     * The splits deliberately omit "release": those old clients pick the
+     * first .apk asset containing "release" and GitHub does not guarantee
+     * asset order, so the compat copy must be the only match they can find.
+     *
+     * Prefer this device's ABI, then the universal APK, then the legacy
+     * single-APK name. A split for a *different* ABI is never a fallback:
+     * the installer rejects it (or installs a broken app), so returning
+     * nothing is the honest answer.
+     */
+    fun pickApkAsset(names: List<String>, version: String, abi: String): String? {
+        val apks = names.filter { it.endsWith(".apk", ignoreCase = true) }
+        fun exact(candidate: String) =
+            apks.firstOrNull { it.equals(candidate, ignoreCase = true) }
+        if (version.isNotBlank()) {
+            if (abi.isNotBlank()) {
+                exact("agento-$version-$abi.apk")?.let { return it }
+            }
+            exact("agento-$version-universal.apk")?.let { return it }
+            exact("agento-$version-release.apk")?.let { return it }
+        }
+        // Unknown tag shape: only plain/universal release APKs are safe.
+        return apks.firstOrNull {
+            Regex("""(?i)^agento-\d+\.\d+\.\d+-(?:universal|release)\.apk$""").matches(it)
+        }
+    }
+
+    /** Semver portion of a release tag ("agento-v9.22.0" -> "9.22.0"). */
+    fun releaseVersion(tag: String): String? =
+        parseTag(tag)?.first?.joinToString(".")
+
     /** Fetches the latest published release and picks its installable APK asset. */
     suspend fun fetchLatest(): Result<AppRelease> = withContext(Dispatchers.IO) {
         try {
@@ -108,29 +147,26 @@ object UpdateManager {
                     )
                 }
                 val assets = json.optJSONArray("assets")
-                var apkUrl = ""
-                var apkSize = 0L
+                val byName = LinkedHashMap<String, Pair<String, Long>>()
                 if (assets != null) {
                     for (i in 0 until assets.length()) {
                         val a = assets.optJSONObject(i) ?: continue
                         val name = a.optString("name")
-                        if (!name.endsWith(".apk")) continue
                         val url = a.optString("browser_download_url")
-                        if (url.isEmpty()) continue
-                        // Release flavor only: never install a non-release
-                        // APK as a silent substitute (#429).
-                        if ("release" in name.lowercase()) {
-                            apkUrl = url
-                            apkSize = a.optLong("size")
-                            break
-                        }
+                        if (name.isEmpty() || url.isEmpty()) continue
+                        byName[name] = url to a.optLong("size")
                     }
                 }
-                if (apkUrl.isEmpty()) {
-                    return@withContext Result.failure(
-                        RuntimeException("Release $tag has no APK asset")
+                val abi = Build.SUPPORTED_ABIS.firstOrNull().orEmpty()
+                val version = releaseVersion(tag).orEmpty()
+                val apkName = pickApkAsset(byName.keys.toList(), version, abi)
+                    ?: return@withContext Result.failure(
+                        RuntimeException(
+                            if (byName.isEmpty()) "Release $tag has no APK asset"
+                            else "Release $tag has no installable APK for $abi (assets: ${byName.keys})"
+                        )
                     )
-                }
+                val (apkUrl, apkSize) = byName.getValue(apkName)
                 Result.success(
                     AppRelease(
                         tag = tag,
