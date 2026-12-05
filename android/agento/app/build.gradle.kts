@@ -117,13 +117,16 @@ kotlin {
 }
 
 // APKs carry the project name + version so downloads and Release assets are
-// self-describing: agento-0.3.0-arm64-v8a-release.apk per ABI, plus
-// agento-0.3.0-universal-release.apk. Every name keeps the "release"
-// substring the in-app updater requires, and the ABI segment keeps the
-// updater from ever installing another architecture's split. AGP 9 removed
-// the legacy `applicationVariants` API; `androidComponents` is its
-// replacement and its public `outputFileName` property is settable from
-// Kotlin DSL (the ABI is exposed through `output.filters`).
+// self-describing: agento-0.3.0-arm64-v8a.apk per ABI, plus
+// agento-0.3.0-universal.apk. IMPORTANT: release splits deliberately do NOT
+// contain the word "release". Clients <= 9.21.x pick the first ".apk" asset
+// whose name contains "release" and GitHub does not guarantee asset order, so
+// the only "release"-named asset on a release is the compat copy
+// agento-<version>-release.apk (universal bytes) — an old client can never
+// land on another ABI's split. AGP 9 removed the legacy `applicationVariants`
+// API; `androidComponents` is its replacement and its public
+// `outputFileName` property is settable from Kotlin DSL (the ABI is exposed
+// through `output.filters`).
 androidComponents {
     onVariants { variant ->
         variant.outputs.forEach { output ->
@@ -131,7 +134,10 @@ androidComponents {
                 it.filterType == com.android.build.api.variant.FilterConfiguration.FilterType.ABI
             }?.identifier
             val abiSegment = abi ?: "universal"
-            output.outputFileName.set("agento-$appVersion-$abiSegment-${variant.buildType}.apk")
+            // Release omits the variant suffix (see above); debug keeps it so
+            // a debug APK is never mistakable for a release artifact.
+            val suffix = if (variant.buildType == "release") "" else "-${variant.buildType}"
+            output.outputFileName.set("agento-$appVersion-$abiSegment$suffix.apk")
         }
     }
 }

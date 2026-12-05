@@ -222,21 +222,22 @@ jobs:
       # Fails the job unless every expected APK exists under the split
       # names, then adds the pre-split compat copy (universal bytes under
       # `agento-<version>-release.apk`) that installed <= 9.21.x clients
-      # require. Tag-only: branch pushes build no APK.
+      # require. Splits deliberately carry no "release" in their names — see
+      # the naming comment in app/build.gradle.kts. Tag-only.
       - name: Verify version consistency and add legacy APK name
         if: steps.version.outputs.is_release == 'true'
         run: |
           V="${{ steps.version.outputs.version_name }}"
           OUT="app/build/outputs/apk/release"
           for ABI in arm64-v8a armeabi-v7a x86_64 x86 universal; do
-            FILE="$OUT/agento-$V-$ABI-release.apk"
+            FILE="$OUT/agento-$V-$ABI.apk"
             if [ ! -f "$FILE" ]; then
               echo "::error::expected $FILE — split output naming drifted from the release scheme"
               ls -l "$OUT" || true
               exit 1
             fi
           done
-          cp "$OUT/agento-$V-universal-release.apk" "$OUT/agento-$V-release.apk"
+          cp "$OUT/agento-$V-universal.apk" "$OUT/agento-$V-release.apk"
           echo "Version consistent: $V (4 ABIs + universal + legacy compat name)"
 
       - name: Upload release APKs
@@ -270,11 +271,11 @@ jobs:
           if-no-files-found: warn
 
       # Publishes the Release with the CHANGELOG.md section as notes
-      # (human-written — no commit hashes). ASSET ORDER MATTERS: the compat
-      # `-release.apk` is listed first because <= 9.21.x picks the first
-      # asset whose name contains "release"; listing splits first would
-      # hand an old client another architecture's APK. New clients name the
-      # exact asset (`-<abi>-` then `-universal-`) and never guess.
+      # (human-written — no commit hashes). Asset ORDER does not matter:
+      # <= 9.21.x looks for "release", and the only such name is the compat
+      # `-release.apk` (universal bytes) — the splits omit the word on
+      # purpose. New clients match exact names (`-<abi>.apk`, then
+      # `-universal.apk`) and never guess.
       - name: Publish GitHub Release
         if: steps.version.outputs.is_release == 'true'
         uses: softprops/action-gh-release@v2
@@ -288,9 +289,9 @@ jobs:
             **Download the APK that matches your phone** — arm64-v8a for almost
             every device made in the last decade, armeabi-v7a for older 32-bit
             phones, x86_64/x86 for emulators. Not sure? Take
-            `agento-${{ steps.version.outputs.version_name }}-universal-release.apk`,
-            which works everywhere. `-release.apk` is the same universal build
-            under the old name for older clients.
+            `agento-${{ steps.version.outputs.version_name }}-universal.apk`,
+            which works everywhere. `...-release.apk` is the same universal
+            build under the old name for older clients.
 
             Or tap **Settings → App updates → Check for updates** in Agento and
             it will pick the right one for you.
@@ -300,8 +301,8 @@ jobs:
             ${{ steps.changelog.outputs.notes }}
           files: |
             android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-release.apk
-            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-universal-release.apk
-            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-arm64-v8a-release.apk
-            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-armeabi-v7a-release.apk
-            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-x86_64-release.apk
-            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-x86-release.apk
+            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-universal.apk
+            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-arm64-v8a.apk
+            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-armeabi-v7a.apk
+            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-x86_64.apk
+            android/agento/app/build/outputs/apk/release/agento-${{ steps.version.outputs.version_name }}-x86.apk

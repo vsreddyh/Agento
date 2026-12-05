@@ -86,10 +86,14 @@ object UpdateManager {
      * Picks the installable APK asset for a release.
      *
      * Asset layout since 9.22.0 (tag-driven releases, per-ABI splits):
-     *   agento-<version>-<abi>-release.apk      (one per ABI)
-     *   agento-<version>-universal-release.apk  (all ABIs)
-     *   agento-<version>-release.apk            (compat copy = universal,
-     *                                            for clients <= 9.21.x)
+     *   agento-<version>-<abi>.apk      (one per ABI)
+     *   agento-<version>-universal.apk  (all ABIs)
+     *   agento-<version>-release.apk    (compat copy = universal, for
+     *                                    clients <= 9.21.x)
+     *
+     * The splits deliberately omit "release": those old clients pick the
+     * first .apk asset containing "release" and GitHub does not guarantee
+     * asset order, so the compat copy must be the only match they can find.
      *
      * Prefer this device's ABI, then the universal APK, then the legacy
      * single-APK name. A split for a *different* ABI is never a fallback:
@@ -102,14 +106,14 @@ object UpdateManager {
             apks.firstOrNull { it.equals(candidate, ignoreCase = true) }
         if (version.isNotBlank()) {
             if (abi.isNotBlank()) {
-                exact("agento-$version-$abi-release.apk")?.let { return it }
+                exact("agento-$version-$abi.apk")?.let { return it }
             }
-            exact("agento-$version-universal-release.apk")?.let { return it }
+            exact("agento-$version-universal.apk")?.let { return it }
             exact("agento-$version-release.apk")?.let { return it }
         }
         // Unknown tag shape: only plain/universal release APKs are safe.
         return apks.firstOrNull {
-            Regex("""(?i)^agento-\d+\.\d+\.\d+-(?:universal-)?release\.apk$""").matches(it)
+            Regex("""(?i)^agento-\d+\.\d+\.\d+-(?:universal|release)\.apk$""").matches(it)
         }
     }
 
