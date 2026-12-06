@@ -508,7 +508,14 @@ func TestMoneyAccountsValidateBody(t *testing.T) {
 		{"create missing name", "/api/money/accounts", `{}`, http.MethodPost},
 		{"create fractional opening", "/api/money/accounts", `{"name":"Cash","balance_paise":1.5}`, http.MethodPost},
 		{"create non-string name", "/api/money/accounts", `{"name":7}`, http.MethodPost},
+		// `type` is gone (#662) but still shape-checked: a junk value stays a
+		// 422 instead of riding the legacy-ignore path into a 200.
+		{"create non-string type", "/api/money/accounts", `{"name":"Cash","type":7}`, http.MethodPost},
+		{"create array type", "/api/money/accounts", `{"name":"Cash","type":[]}`, http.MethodPost},
 		{"edit empty", "/api/money/accounts/abc123abc123abc123abc123", `{}`, http.MethodPatch},
+		{"edit blank type", "/api/money/accounts/abc123abc123abc123abc123", `{"type":"  "}`, http.MethodPatch},
+		{"edit null type", "/api/money/accounts/abc123abc123abc123abc123", `{"type":null}`, http.MethodPatch},
+		{"edit non-string type", "/api/money/accounts/abc123abc123abc123abc123", `{"type":7}`, http.MethodPatch},
 		{"edit fractional opening", "/api/money/accounts/abc123abc123abc123abc123", `{"opening_balance_paise":2.5}`, http.MethodPatch},
 		{"edit non-string name", "/api/money/accounts/abc123abc123abc123abc123", `{"new_name":7}`, http.MethodPatch},
 		{"action unknown verb", "/api/money/accounts/abc/freeze", "", http.MethodPost},

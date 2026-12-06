@@ -572,10 +572,12 @@ func TestEditAccountRejectsEmptyEdits(t *testing.T) {
 }
 
 // #662: an account is a name, a balance and an archived flag — there is no
-// type any more. Neither the create echo nor the list carries one, so the
-// agent surface cannot drift into showing a type again. (A caller that still
-// sends a `type` argument is rejected by schema validation — loud, not a
-// silently ignored field, because the published schema no longer has one.)
+// type any more. The published schema carries additionalProperties:false and no
+// `type` property, so the SDK rejects a stray one before any handler runs
+// (`unexpected additional properties ["type"]`) — loud and self-correcting,
+// not a silently ignored field. The create echo and the list carry no type
+// either, so the agent surface cannot drift back. The calls below send a real
+// `type` argument and pin the rejection, rather than assuming it.
 func TestAccountTypeIsGone(t *testing.T) {
 	withTestStore(t)
 	text, errMsg := callTool(t, "create_account", map[string]any{
@@ -602,6 +604,21 @@ func TestAccountTypeIsGone(t *testing.T) {
 	}
 	if strings.Contains(rows, `"type"`) {
 		t.Fatalf("list_accounts still carries an account type: %s", rows)
+	}
+	// The field is gone, not ignored: both write verbs refuse it at the
+	// schema, so an old-style caller is corrected instead of silently
+	// succeeding with the field dropped.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"create_account", map[string]any{"name": "Typed", "type": "card"}},
+		{"edit_account", map[string]any{"name": "Legacy", "type": "card"}},
+	} {
+		text, _, isErr := callToolFull(t, tc.tool, tc.args)
+		if !isErr || !strings.Contains(text, `unexpected additional properties ["type"]`) {
+			t.Fatalf("%s with a type = (isError %v, %q), want the schema rejection", tc.tool, isErr, text)
+		}
 	}
 }
 

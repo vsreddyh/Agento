@@ -294,7 +294,7 @@ func main() {
 // signal that the guard was removed.
 func registerTools(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "create_account",
-		Description: "Create a money account (e.g. Cash, HDFC Checking). name unique, trimmed, case-sensitive (Cash and cash are different accounts). Accounts have no type — name, balance and archived state only. Optional opening balance seed in int64 paise in the same call (defaults to 0, so no separate funding entry is needed; stored once as the seed and changeable only via edit_account — later movement otherwise comes only from logged rows)."},
+		Description: "Create a money account (e.g. Cash, HDFC Checking). name unique, trimmed, case-sensitive (Cash and cash are different accounts). Accounts have no type — name, balance and archived state only (#662), and the schema accepts no `type` argument. Optional opening balance seed in int64 paise in the same call (defaults to 0, so no separate funding entry is needed; stored once as the seed and changeable only via edit_account — later movement otherwise comes only from logged rows)."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in createAccountInput) (*mcp.CallToolResult, map[string]any, error) {
 			acct, err := store.CreateAccount(ctx, in.Name, in.BalancePaise)
 			if err != nil {
