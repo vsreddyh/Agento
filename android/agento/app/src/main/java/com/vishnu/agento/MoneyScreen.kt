@@ -628,7 +628,7 @@ private fun MoneyTransactionsView(
         }
     }
 
-    fun saveEdit(id: String, draft: MoneyDraft) {
+    fun saveEdit(id: String, draft: MoneyDraft, originalNote: String) {
         if (saving) return
         saving = true
         scope.launch {
@@ -640,7 +640,10 @@ private fun MoneyTransactionsView(
                 account = draft.account,
                 sendingTo = draft.sendingTo.ifBlank { null },
                 date = draft.date,
-                note = draft.note,
+                // #664: an untouched note is omitted (the server leaves it
+                // alone) instead of echoed back — echoing a legacy blank
+                // note would read as clearing it and be rejected.
+                note = if (draft.note == originalNote) null else draft.note,
             ).fold(
                 onSuccess = {
                     editingTx = null
@@ -890,7 +893,7 @@ private fun MoneyTransactionsView(
                 onReloadLists = ::reloadLists,
                 locked = appending,
                 onDismiss = { editingTx = null },
-                onSave = { saveEdit(edit.id, it) },
+                onSave = { saveEdit(edit.id, it, edit.note) },
                 onDelete = { deletingTx = edit },
                 saving = saving,
             )
@@ -952,10 +955,12 @@ private data class MoneyDraft(
  * Add/edit form for one transaction (log when [initial] is null). All
  * fields validate inline and Save stays disabled until the obvious
  * client-side misses are fixed: a parseable positive amount, an account,
- * a date, and — for transfers — a different destination account. The
- * server still has the final say (archived moves, races, auth). The dialog
- * (and the delete confirm the caller pairs it with) must compose inside a
- * Miuix scaffold:
+ * a date, a note (#664: required on log; on edit an unchanged note is
+ * omitted, so a pre-#664 untitled row stays editable without inventing
+ * one — while a cleared note stays disabled), and — for transfers — a
+ * different destination account. The server still has the final say
+ * (archived moves, races, auth). The dialog (and the delete confirm the
+ * caller pairs it with) must compose inside a Miuix scaffold:
  * the spinner and confirm render through its popup host.
  */
 @Composable
@@ -1012,6 +1017,11 @@ private fun MoneyTransactionDialog(
             else if (type == "transfer" && sendingTo.isBlank()) "Pick where the money goes."
             else if (type == "transfer" && sendingTo == account) "Source and destination must differ."
             else if (date.isBlank()) "Pick a date."
+            // #664: the server rejects a missing/blank note on log and a
+            // cleared note on edit. An edit that leaves the note untouched
+            // omits it (see saveEdit), so a legacy untitled row is not
+            // stranded here asking for a note it never had.
+            else if (note.isBlank() && (initial == null || note != (initial.note ?: ""))) "Add a note."
             else null
     }
     // In-flight appends and failed lists both block saving: the first

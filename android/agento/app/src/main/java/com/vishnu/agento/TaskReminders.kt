@@ -194,9 +194,10 @@ internal fun leadCopy(minutes: Long): String {
  * distinguishable at a glance in a notification stack.
  *
  * [dueLine] is retained for signature stability (callers pass the window
- * lines they already computed); [startLine] likewise. When the task could
- * not be fetched, [overdueElapsed] is null and the wording degrades to the
- * bare fact rather than inventing a duration.
+ * lines they already computed); [startLine] likewise. [overdueElapsed]
+ * is null when the due time is unparseable, and the wording degrades to
+ * the bare fact rather than inventing a duration. (A failed fetch never
+ * reaches here — it posts nothing and re-arms for a retry.)
  */
 internal fun reminderMessage(
     kind: ReminderKind,
@@ -754,6 +755,23 @@ object TaskReminders {
      */
     @Synchronized
     internal fun rearmOverdue(context: Context, taskId: String) {
+        rearmForRetry(context, taskId, ReminderKind.Overdue)
+    }
+
+    /**
+     * Re-arm one reminder point for a retry after a fetch failure (all
+     * kinds, not just the nag): the alarm already fired and was consumed,
+     * and staying quiet would end a one-shot with no next attempt until
+     * some unrelated edit happened to re-derive it. The retry refetches;
+     * a recovered server posts for real, a gone/rescheduled task drops
+     * through the normal paths, and a still-dead server re-arms again.
+     * Arms outside the cap and does not touch PREF_BUDGET, like the nag —
+     * and the next successful [refresh] cancels the key if its point is
+     * past (a past point is never re-armed there), so no orphan survives
+     * recovery.
+     */
+    @Synchronized
+    internal fun rearmForRetry(context: Context, taskId: String, kind: ReminderKind) {
         // Arms outside the cap and does not touch PREF_BUDGET: killing a
         // live nag mid-cycle to honour a budget is worse than briefly
         // exceeding one. The reported budget is therefore exact only after
@@ -761,10 +779,10 @@ object TaskReminders {
         //
         // Synchronised on the object, like every other writer of PREF_ARMED:
         // this is a read-modify-write against a set [refresh] replaces
-        // wholesale, so a nag firing mid-refresh must not have its key
+        // wholesale, so a point firing mid-refresh must not have its key
         // overwritten by that refresh finishing a moment later.
         val appCtx = context.applicationContext
-        val key = alarmKey(taskId, ReminderKind.Overdue)
+        val key = alarmKey(taskId, kind)
         val at = System.currentTimeMillis() + OVERDUE_EVERY_MINUTES * 60_000L
         armAlarm(appCtx, key, at)
         val armed = prefs(appCtx).getStringSet(PREF_ARMED, emptySet()).orEmpty()
@@ -1041,11 +1059,12 @@ class TaskAlarmReceiver : BroadcastReceiver() {
             return
         }
         // No server, no notification: a "couldn't load details" alert is
-        // worse than silence in a production shade. The overdue nag still
-        // re-arms so the next attempt (server back) can post for real.
+        // worse than silence in a production shade. The point re-arms for
+        // a retry (any kind — a dropped one-shot has no other next
+        // attempt), so a recovered server posts for real.
         if (outcome?.isSuccess != true) {
-            if (kind == ReminderKind.Overdue && TaskReminders.isEnabled(appCtx)) {
-                TaskReminders.rearmOverdue(appCtx, taskId)
+            if (TaskReminders.isEnabled(appCtx)) {
+                TaskReminders.rearmForRetry(appCtx, taskId, kind)
             }
             return
         }
