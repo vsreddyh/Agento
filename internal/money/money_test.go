@@ -611,7 +611,7 @@ func TestEnsureSchemaDropsLegacyExpiry(t *testing.T) {
 func TestMigratedOpeningSubtractsSurvivingLegs(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	res, err := s.accts.InsertOne(ctx, bson.M{"name": "Legacy", "type": "cash",
+	res, err := s.accts.InsertOne(ctx, bson.M{"name": "Legacy",
 		"balance": 100.5, "archived": false,
 		"createdAt": primitive.NewDateTimeFromTime(time.Now().UTC())})
 	if err != nil {
@@ -1012,11 +1012,11 @@ func TestInsertRejectsNonCalendarDate(t *testing.T) {
 	}
 }
 
-// #662: accounts have no type. New rows never carry one, and a legacy row
-// that still has one must not leak it back onto any read surface — otherwise
-// the field would reappear in the app and the MCP tool output years after the
-// decision to remove it.
-func TestAccountTypeIsNeverStoredOrReturned(t *testing.T) {
+// #662: accounts have no type. A row written by an older build still holds
+// the field, so EnsureSchema drops it from storage (dropAccountTypes) —
+// reads never strip anything, because post-migration there is nothing left
+// to strip.
+func TestAccountTypeDroppedByMigration(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	created, err := s.CreateAccount(ctx, "Fresh", 0)
@@ -1031,6 +1031,16 @@ func TestAccountTypeIsNeverStoredOrReturned(t *testing.T) {
 		"openingBalance": int64(1000), "archived": false,
 		"createdAt": primitive.NewDateTimeFromTime(time.Now().UTC())}); err != nil {
 		t.Fatal(err)
+	}
+	if err := s.EnsureSchema(ctx); err != nil {
+		t.Fatalf("EnsureSchema: %v", err)
+	}
+	var stored bson.M
+	if err := s.accts.FindOne(ctx, bson.M{"name": "Legacy"}).Decode(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := stored["type"]; ok {
+		t.Fatalf("type survived the migration in storage: %v", stored)
 	}
 	rows, err := s.ListAccounts(ctx, true)
 	if err != nil {
@@ -1051,8 +1061,8 @@ func TestAccountTypeIsNeverStoredOrReturned(t *testing.T) {
 	if !seen {
 		t.Fatal("legacy row missing from list_accounts")
 	}
-	// Balances and a by-name read strip it too: the field is gone from every
-	// surface, not just the one the app lists accounts from.
+	// Balances carry none either: the field is gone from storage, not just
+	// from the one surface the app lists accounts from.
 	bal, err := s.Balances(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -1061,13 +1071,6 @@ func TestAccountTypeIsNeverStoredOrReturned(t *testing.T) {
 		if _, ok := a["type"]; ok {
 			t.Fatalf("balances row %v carries a type", a["name"])
 		}
-	}
-	one, err := s.GetAccount(ctx, "Legacy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := one["type"]; ok {
-		t.Fatalf("get_account carries a type: %v", one["type"])
 	}
 }
 
@@ -1177,7 +1180,7 @@ func TestNonPositiveAmountsAreRejected(t *testing.T) {
 func TestLegacyFloatDocsMigrateToPaise(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.accts.InsertOne(ctx, bson.M{"name": "Legacy", "type": "cash",
+	if _, err := s.accts.InsertOne(ctx, bson.M{"name": "Legacy",
 		"balance": 100.5, "archived": false,
 		"createdAt": primitive.NewDateTimeFromTime(time.Now().UTC())}); err != nil {
 		t.Fatal(err)

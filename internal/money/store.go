@@ -161,18 +161,15 @@ func FromEnv() (*Store, error) {
 	return New(uri, db)
 }
 
-// accountView turns a stored account doc into the surface row: hex `_id`, the
-// derived `balance_paise` (opening seed + signed legs), and no storage-only
-// field. `type` is stripped as well — accounts have carried no type since
-// #662, but rows written before that still hold one and a legacy field must
-// not reappear on the tool surface. Mutates and returns the balance.
+// accountView turns a stored account doc into the surface row: hex `_id`,
+// the derived `balance_paise` (opening seed + signed legs), and no
+// storage-only field. Mutates and returns the balance.
 func accountView(r bson.M, legs map[string]int64) int64 {
 	id := idHex(r["_id"])
 	r["_id"] = oidHex(r["_id"])
 	bal := paiseOf(r["openingBalance"]) + legs[id]
 	r["balance_paise"] = bal
 	delete(r, "openingBalance")
-	delete(r, "type")
 	return bal
 }
 
@@ -387,23 +384,6 @@ func (s *Store) EditAccount(ctx context.Context, idOrName string, newName *strin
 	}
 	accountView(stored, legs)
 	return stored, nil
-}
-
-// GetAccount returns one account in the same shape as ListAccounts, by name or
-// id hex. The HTTP edit path uses it for a legacy type-only request (#662):
-// pre-9.23 clients still send `type` alone, and that must read as "nothing to
-// change" with the stored row echoed back, not as a 422.
-func (s *Store) GetAccount(ctx context.Context, idOrName string) (bson.M, error) {
-	acct, err := s.findAccount(ctx, idOrName)
-	if err != nil {
-		return nil, err
-	}
-	legs, err := s.derivedLegs(ctx)
-	if err != nil {
-		return nil, err
-	}
-	accountView(acct, legs)
-	return acct, nil
 }
 
 func (s *Store) resolve(ctx context.Context, nameOrID string, forWrite bool) (bson.M, error) {
@@ -1423,7 +1403,7 @@ func (s *Store) migrateStoredBalances(ctx context.Context) error {
 }
 
 // EnsureSchema creates collections + indexes (idempotent). The legacy
-// expiry drop runs first: if it fails transiently, nothing else has run yet,
+// drops run first: if one fails transiently, nothing else has run yet,
 // so the restart retries the same first step. Then indexes: if the data
 // migration below fails transiently, the unique guarantees are already in
 // place for the restart. Called by New so fresh databases get the
@@ -1439,6 +1419,9 @@ func (s *Store) migrateStoredBalances(ctx context.Context) error {
 // rows only, 10 days after flagging — not legacy, do not drop it.)
 func (s *Store) EnsureSchema(ctx context.Context) error {
 	if err := s.dropLegacyExpiry(ctx); err != nil {
+		return err
+	}
+	if err := s.dropAccountTypes(ctx); err != nil {
 		return err
 	}
 	for _, c := range []struct {
@@ -1472,6 +1455,17 @@ func (s *Store) EnsureSchema(ctx context.Context) error {
 		return err
 	}
 	return s.ensureCategories(ctx)
+}
+
+// dropAccountTypes removes the account `type` field (#662: cash/bank/card/
+// wallet/other is gone, no compat), once, idempotently: the filter matches
+// only rows that still carry the field, so reruns and fresh databases find
+// nothing to do. Runs with the other drops before the migrations, so no
+// read path ever needs to strip a dead field.
+func (s *Store) dropAccountTypes(ctx context.Context) error {
+	_, err := s.accts.UpdateMany(ctx, bson.M{"type": bson.M{"$exists": true}},
+		bson.M{"$unset": bson.M{"type": ""}})
+	return err
 }
 
 // dropLegacyExpiry removes the expiry machinery an older build installed:

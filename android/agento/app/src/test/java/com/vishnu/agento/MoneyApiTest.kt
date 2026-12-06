@@ -32,14 +32,6 @@ class MoneyApiTest {
     }
 
     @Test
-    fun `parseMoneyAccount ignores a legacy type`() {
-        // Accounts carry no type since #662; an old server still sends one and
-        // it must not reappear anywhere in the model.
-        val a = parseMoneyAccount(JSONObject("""{"id":"abc","name":"Cash","type":"bank"}"""))!!
-        assertEquals("Cash", a.name)
-    }
-
-    @Test
     fun `parseMoneyAccount drops id-less rows and blanks`() {
         assertNull(parseMoneyAccount(JSONObject("""{"name":"Cash"}""")))
         val a = parseMoneyAccount(JSONObject("""{"id":"abc"}"""))!!

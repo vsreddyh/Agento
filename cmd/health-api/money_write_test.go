@@ -130,8 +130,8 @@ func TestMoneyWritesRoundTrip(t *testing.T) {
 	}
 
 	// Accounts: create, then id is used for everything below. A negative
-	// seed stores (MCP create_account rule), and a legacy `type` from a
-	// pre-9.23 app is ignored rather than rejected (#662).
+	// seed stores (MCP create_account rule); an unknown `type` key from an
+	// older client is ignored (never read), not rejected (#662).
 	code, cash := call(http.MethodPost, "/api/money/accounts",
 		`{"name":"writes-test-cash"}`)
 	if code != http.StatusOK {
@@ -149,17 +149,10 @@ func TestMoneyWritesRoundTrip(t *testing.T) {
 	if _, ok := acct["account"].(map[string]any)["type"]; ok {
 		t.Fatalf("create account echoed a type: %v", acct)
 	}
-	// A type-only edit from a legacy app is a compatibility no-op: the
-	// unchanged account comes back, not a 422 for "nothing to change".
-	code, noop := call(http.MethodPatch, "/api/money/accounts/"+aid, `{"type":"card"}`)
-	if code != http.StatusOK {
-		t.Fatalf("legacy type-only edit: got %d (%v)", code, noop)
-	}
-	if got, _ := noop["account"].(map[string]any)["name"].(string); got != "writes-test" {
-		t.Fatalf("legacy type-only edit echoed %q, want writes-test", got)
-	}
-	if _, ok := noop["account"].(map[string]any)["type"]; ok {
-		t.Fatalf("legacy type-only edit echoed a type: %v", noop)
+	// A type-only edit is an empty edit like any other: 422, no store touch.
+	code, empty := call(http.MethodPatch, "/api/money/accounts/"+aid, `{"type":"card"}`)
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("type-only edit: got %d (%v), want 422", code, empty)
 	}
 
 	// Log: defaults date to today, echoes the normalized row.
@@ -508,14 +501,10 @@ func TestMoneyAccountsValidateBody(t *testing.T) {
 		{"create missing name", "/api/money/accounts", `{}`, http.MethodPost},
 		{"create fractional opening", "/api/money/accounts", `{"name":"Cash","balance_paise":1.5}`, http.MethodPost},
 		{"create non-string name", "/api/money/accounts", `{"name":7}`, http.MethodPost},
-		// `type` is gone (#662) but still shape-checked: a junk value stays a
-		// 422 instead of riding the legacy-ignore path into a 200.
-		{"create non-string type", "/api/money/accounts", `{"name":"Cash","type":7}`, http.MethodPost},
-		{"create array type", "/api/money/accounts", `{"name":"Cash","type":[]}`, http.MethodPost},
 		{"edit empty", "/api/money/accounts/abc123abc123abc123abc123", `{}`, http.MethodPatch},
-		{"edit blank type", "/api/money/accounts/abc123abc123abc123abc123", `{"type":"  "}`, http.MethodPatch},
-		{"edit null type", "/api/money/accounts/abc123abc123abc123abc123", `{"type":null}`, http.MethodPatch},
-		{"edit non-string type", "/api/money/accounts/abc123abc123abc123abc123", `{"type":7}`, http.MethodPatch},
+		// No valid fields at all: a lone unknown `type` is an empty edit.
+		{"edit type-only", "/api/money/accounts/abc123abc123abc123abc123", `{"type":"card"}`, http.MethodPatch},
+		{"edit fractional opening", "/api/money/accounts/abc123abc123abc123abc123", `{"opening_balance_paise":2.5}`, http.MethodPatch},
 		{"edit fractional opening", "/api/money/accounts/abc123abc123abc123abc123", `{"opening_balance_paise":2.5}`, http.MethodPatch},
 		{"edit non-string name", "/api/money/accounts/abc123abc123abc123abc123", `{"new_name":7}`, http.MethodPatch},
 		{"action unknown verb", "/api/money/accounts/abc/freeze", "", http.MethodPost},

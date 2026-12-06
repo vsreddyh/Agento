@@ -128,25 +128,6 @@ func moneyStrPtr(fields map[string]any, key string) (*string, bool, error) {
 	return &s, true, nil
 }
 
-// legacyAccountType reports whether the body carries the pre-#662 account
-// `type` as a real value (a non-blank string) and validates the shape of the
-// field on the way, exactly like the old handler did: a present non-string is
-// still `type must be a string`, and null or a blank string still means
-// absent. Only a non-blank string counts as the legacy field, so a junk value
-// cannot ride the ignore path and turn a 422 into a 200 (#662 review).
-func legacyAccountType(w http.ResponseWriter, fields map[string]any) (bool, bool) {
-	v, ok := fields["type"]
-	if !ok || v == nil {
-		return false, true
-	}
-	s, isStr := v.(string)
-	if !isStr {
-		writeMoneyErr(w, &money.StoreError{Msg: "type must be a string"})
-		return false, false
-	}
-	return strings.TrimSpace(s) != "", true
-}
-
 // moneyStr reads one JSON string field. Absent/null yields "" (callers
 // decide whether blank means missing, no-change or clear); a present
 // non-string is a shape error, not an empty value — taskStrField would
@@ -582,10 +563,9 @@ func moneyListAccounts(w http.ResponseWriter, r *http.Request) {
 }
 
 // moneyCreateAccount opens one account. An account is a name, a balance and
-// an archived flag — there is no type (#662), and a legacy client that still
-// sends one gets it ignored (a non-string type stays a 422, so the field is
-// still shape-checked). The opening seed is an integer that may be negative
-// (e.g. an overdrawn starting point); fractions are rejected.
+// an archived flag — there is no type (#662). The opening seed is an integer
+// that may be negative (e.g. an overdrawn starting point); fractions are
+// rejected.
 func moneyCreateAccount(w http.ResponseWriter, r *http.Request) {
 	if code, detail := authorize(r); code != 0 {
 		writeJSON(w, code, bson.M{"detail": detail})
@@ -602,12 +582,6 @@ func moneyCreateAccount(w http.ResponseWriter, r *http.Request) {
 	name := strings.TrimSpace(nameRaw)
 	if name == "" {
 		writeMoneyErr(w, &money.StoreError{Msg: "account name is required"})
-		return
-	}
-	// Read and discard: the field is gone, but a malformed value must not
-	// become a silently ignored one. Order matches the old handler (name →
-	// type → opening).
-	if _, ok := legacyAccountType(w, fields); !ok {
 		return
 	}
 	opening, _, err := moneyPaiseField(fields, "balance_paise")
@@ -631,11 +605,8 @@ func moneyCreateAccount(w http.ResponseWriter, r *http.Request) {
 
 // moneyEditAccount renames and/or reseeds one account by id or name. At least
 // one of new_name/opening_balance_paise must be supplied (the MCP edit_account
-// rule). `type` is gone (#662): a pre-9.23 app still sends it, so a type-only
-// edit (a non-blank string `type`) is a compatibility no-op — the unchanged
-// account comes back rather than a 422 for "nothing to change". The field is
-// still shape-checked, so a non-string `type` remains a 422 and a null/blank
-// one still means absent.
+// rule); anything else is a genuinely empty edit — rejected before any store
+// touch, like every other pure validation.
 func moneyEditAccount(w http.ResponseWriter, r *http.Request) {
 	if code, detail := authorize(r); code != 0 {
 		writeJSON(w, code, bson.M{"detail": detail})
@@ -663,14 +634,6 @@ func moneyEditAccount(w http.ResponseWriter, r *http.Request) {
 	} else if present && strings.TrimSpace(*v) != "" {
 		name = v
 	}
-	// The legacy field is shape-checked here (old order: new_name → type →
-	// opening) but never applied; only a non-blank string counts as "the old
-	// app sent its type", so `{"type": 7}`, `{"type": null}` and
-	// `{"type": ""}` behave as before (422 / absent / absent).
-	legacyType, ok := legacyAccountType(w, fields)
-	if !ok {
-		return
-	}
 	var opening *int64
 	if o, present, err := moneyPaiseField(fields, "opening_balance_paise"); err != nil {
 		writeMoneyErr(w, err)
@@ -679,27 +642,8 @@ func moneyEditAccount(w http.ResponseWriter, r *http.Request) {
 		opening = &o
 	}
 	if name == nil && opening == nil {
-		// A legacy type-only edit is a no-op, not an error: the account has
-		// nothing left to change, and the old app's save button must still
-		// succeed. Anything else is a genuinely empty edit — rejected before
-		// any store touch, like every other pure validation.
-		if !legacyType {
-			// Same sentence as the MCP verb.
-			writeMoneyErr(w, &money.StoreError{Msg: "provide at least one of new_name or opening_balance_paise."})
-			return
-		}
-		store, ok := moneyStore(w)
-		if !ok {
-			return
-		}
-		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
-		defer cancel()
-		acct, err := store.GetAccount(ctx, id)
-		if err != nil {
-			writeMoneyErr(w, err)
-			return
-		}
-		writeJSON(w, http.StatusOK, bson.M{"ok": true, "account": moneyRowID(acct)})
+		// Same sentence as the MCP verb.
+		writeMoneyErr(w, &money.StoreError{Msg: "provide at least one of new_name or opening_balance_paise."})
 		return
 	}
 	store, ok := moneyStore(w)
