@@ -40,13 +40,14 @@ func TestToolInputSchemaRequired(t *testing.T) {
 		{"archive_account", archiveAccountInput{}, []string{"name"}},
 		{"unarchive_account", unarchiveAccountInput{}, []string{"name"}},
 		{"get_balances", getBalancesInput{}, nil},
-		// store.Insert rejects amount <= 0, an unknown type, and an unknown
-		// category; `category` is NOT in this list because *blank* still means
-		// "other", so the field stays optional. `account` is rejected with a
-		// list of valid names. date is filled in by the handler, and sending_to
-		// is required by the store only for a transfer.
+		// store.Insert rejects amount <= 0, a blank note (#664), an unknown
+		// type, and an unknown category; `category` is NOT in this list
+		// because *blank* still means "other", so the field stays optional.
+		// `account` is rejected with a list of valid names. date is filled in
+		// by the handler, and sending_to is required by the store only for a
+		// transfer.
 		{"log_transaction", logTransactionInput{},
-			[]string{"type", "amount_paise", "account"}},
+			[]string{"type", "amount_paise", "account", "note"}},
 		// Conditionally required: an id OR a start/end pair. Absent range
 		// bounds are silently wrong (empty result, not an error), so range
 		// mode needs both — but no single field can be marked required
@@ -116,7 +117,7 @@ func TestOptionalFieldsAreStillDocumented(t *testing.T) {
 		"create_category":     {},
 		"list_categories":     {},
 		"list_accounts":       {"include_archived"},
-		"log_transaction":     {"sending_to", "note", "date", "idempotency_key"},
+		"log_transaction":     {"sending_to", "date", "idempotency_key"},
 		"query_transactions":  {"id", "type", "category", "account", "sort_by", "sort", "limit", "offset"},
 		"delete_transactions": {"id", "amount_paise", "type", "category", "date", "account", "dry_run"},
 		"delete_category":     {"reassign_to", "dry_run"},

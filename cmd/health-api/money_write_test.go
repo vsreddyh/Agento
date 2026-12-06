@@ -362,6 +362,8 @@ func TestMoneyLogValidatesBody(t *testing.T) {
 		{"string amount", `{"amount_paise":"100","type":"expense","account":"Cash"}`},
 		{"bad date", `{"amount_paise":100,"type":"expense","account":"Cash","date":"2026-02-30"}`},
 		{"non-string type", `{"amount_paise":100,"type":7,"account":"Cash"}`},
+		{"missing note", `{"amount_paise":100,"type":"expense","account":"Cash"}`},
+		{"blank note", `{"amount_paise":100,"type":"expense","account":"Cash","note":"   "}`},
 		{"not JSON", `{oops`},
 	} {
 		w := moneyCall(t, http.MethodPost, "/api/money/transactions", tc.body)
@@ -463,6 +465,12 @@ func TestMoneyErrorTextMatchesStore(t *testing.T) {
 	if w := moneyCall(t, http.MethodPatch, "/api/money/transactions/abc123abc123abc123abc123", `{"date":"2026-13-45"}`); !strings.Contains(w.Body.String(), "edit_transaction date: bad date") {
 		t.Errorf("edit bad date: got %s, want MCP text", w.Body.String())
 	}
+	if w := moneyCall(t, http.MethodPatch, "/api/money/transactions/abc123abc123abc123abc123", `{"note":"   "}`); !strings.Contains(w.Body.String(), "edit_transaction note must not be blank") {
+		t.Errorf("edit blank note: got %s, want MCP text", w.Body.String())
+	}
+	if w := moneyCall(t, http.MethodPost, "/api/money/transactions", `{"amount_paise":100,"type":"expense","account":"Cash"}`); !strings.Contains(w.Body.String(), "log_transaction note is required") {
+		t.Errorf("log missing note: got %s, want MCP text", w.Body.String())
+	}
 }
 
 func TestMoneyEditValidatesBody(t *testing.T) {
@@ -473,6 +481,8 @@ func TestMoneyEditValidatesBody(t *testing.T) {
 		{"empty edit", "/api/money/transactions/abc123abc123abc123abc123", `{}`, http.StatusUnprocessableEntity},
 		{"fractional amount", "/api/money/transactions/abc123abc123abc123abc123", `{"amount_paise":1.5}`, http.StatusUnprocessableEntity},
 		{"non-string note", "/api/money/transactions/abc123abc123abc123abc123", `{"note":7}`, http.StatusUnprocessableEntity},
+		{"blank note", "/api/money/transactions/abc123abc123abc123abc123", `{"note":""}`, http.StatusUnprocessableEntity},
+		{"whitespace note", "/api/money/transactions/abc123abc123abc123abc123", `{"note":"   "}`, http.StatusUnprocessableEntity},
 		// Malformed ids fail before any database read (ObjectID parse is pure).
 		{"malformed id", "/api/money/transactions/nope", `{"note":"x"}`, http.StatusUnprocessableEntity},
 		{"empty tail", "/api/money/transactions/", `{"note":"x"}`, http.StatusNotFound},

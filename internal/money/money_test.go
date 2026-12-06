@@ -173,10 +173,10 @@ func TestInsertBalances(t *testing.T) {
 	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "HDFC", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "HDFC", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-02", 500000, "income", "salary", "HDFC", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-02", 500000, "income", "salary", "HDFC", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	b := balances(t, s)
@@ -191,7 +191,7 @@ func TestTransferBalances(t *testing.T) {
 	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	b := balances(t, s)
@@ -222,7 +222,7 @@ func TestTransferToPaddedIdHex(t *testing.T) {
 	if cashID == "" {
 		t.Fatal("Cash has no id")
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "  "+cashID+"  ", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "  "+cashID+"  ", "n", "", ""); err != nil {
 		t.Fatalf("padded hex sending_to failed: %v", err)
 	}
 	if b := balances(t, s); b["HDFC"] != 80000 || b["Cash"] != 20000 {
@@ -250,14 +250,14 @@ func TestTransferValidation(t *testing.T) {
 		if c.extra != "" {
 			st = "Cash"
 		}
-		if _, _, err := s.Insert(ctx, "2026-09-01", 10000, c.typ, "other", "HDFC", st, "", "", ""); err == nil {
+		if _, _, err := s.Insert(ctx, "2026-09-01", 10000, c.typ, "other", "HDFC", st, "n", "", ""); err == nil {
 			t.Fatalf("expected error for %+v", c)
 		}
 	}
 	if _, _, err := s.ArchiveAccount(ctx, "Cash"); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "transfer", "other", "HDFC", "Cash", "", "", ""); err == nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "transfer", "other", "HDFC", "Cash", "n", "", ""); err == nil {
 		t.Fatal("expected archived-dest error")
 	}
 	rows, _, err := s.Query(ctx, "2026-01-01", "2026-12-31", nil, nil, nil, 0, 0)
@@ -275,7 +275,7 @@ func TestBlankAccountRequiresSetup(t *testing.T) {
 	if _, err := s.accts.DeleteMany(ctx, bson.M{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "other", "", "", "", "", ""); err == nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "other", "", "", "n", "", ""); err == nil {
 		t.Fatal("expected no-accounts error")
 	} else if es := err.Error(); len(es) < 10 || !containsStr(es, "no accounts found") {
 		t.Fatalf("got %v", err)
@@ -283,7 +283,7 @@ func TestBlankAccountRequiresSetup(t *testing.T) {
 	if _, err := s.CreateAccount(ctx, "Cash", 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "other", "", "", "", "", ""); err == nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "other", "", "", "n", "", ""); err == nil {
 		t.Fatal("expected account-required error")
 	} else if !containsStr(err.Error(), "account is required") {
 		t.Fatalf("got %v", err)
@@ -300,7 +300,7 @@ func TestDeleteInvertsBalances(t *testing.T) {
 	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.Delete(ctx, map[string]any{"category": "other"})
@@ -315,7 +315,7 @@ func TestDeleteInvertsBalances(t *testing.T) {
 func TestEditTransactionAmountAdjustsBalance(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	tid, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "", "", "")
+	tid, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "n", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -343,7 +343,7 @@ func TestEditTransactionMovesTransferLegs(t *testing.T) {
 	if _, err := s.CreateAccount(ctx, "Savings", 0); err != nil {
 		t.Fatal(err)
 	}
-	tid, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "", "", "")
+	tid, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "n", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -360,7 +360,7 @@ func TestEditTransactionMovesTransferLegs(t *testing.T) {
 func TestEditTransactionRejectsBadEdits(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	tid, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "", "", "")
+	tid, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "n", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -400,7 +400,7 @@ func TestEditTransactionRejectsBadEdits(t *testing.T) {
 func TestEditTransactionKeepsArchivedLegWhenUnmoved(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	tid, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "", "", "")
+	tid, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "n", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -445,7 +445,7 @@ func TestEditTransactionConvertAwayFromTransfer(t *testing.T) {
 	if _, err := s.CreateAccount(ctx, "Savings", 0); err != nil {
 		t.Fatal(err)
 	}
-	tid, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Savings", "", "", "")
+	tid, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Savings", "n", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -470,7 +470,7 @@ func TestEditTransactionConvertAwayFromTransfer(t *testing.T) {
 	}
 
 	// A different destination on the way out is still a contradiction.
-	tid2, _, err := s.Insert(ctx, "2026-09-02", 5000, "transfer", "other", "HDFC", "Savings", "", "", "")
+	tid2, _, err := s.Insert(ctx, "2026-09-02", 5000, "transfer", "other", "HDFC", "Savings", "n", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -494,7 +494,7 @@ func TestConcurrentInserts(t *testing.T) {
 	done := make(chan error, 20)
 	for i := 0; i < 20; i++ {
 		go func() {
-			_, _, err := s.Insert(ctx, "2026-09-01", 1000, "income", "salary", "HDFC", "", "", "", "")
+			_, _, err := s.Insert(ctx, "2026-09-01", 1000, "income", "salary", "HDFC", "", "n", "", "")
 			done <- err
 		}()
 	}
@@ -518,7 +518,7 @@ func TestRowsNeverExpire(t *testing.T) {
 	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
 		t.Fatal(err)
 	}
-	old, _, err := s.Insert(ctx, "2020-01-01", 10000, "expense", "other", "HDFC", "", "", "", "")
+	old, _, err := s.Insert(ctx, "2020-01-01", 10000, "expense", "other", "HDFC", "", "n", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -643,24 +643,71 @@ func TestMigratedOpeningSubtractsSurvivingLegs(t *testing.T) {
 func TestUnknownCategoryIsRejected(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "utilities", "Cash", "", "", "", ""); err == nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "utilities", "Cash", "", "n", "", ""); err == nil {
 		t.Fatal("an unknown category was accepted; it used to be refiled under 'other'")
 	} else if !containsStr(err.Error(), "does not exist") {
 		t.Fatalf("got %v", err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "", "Cash", "", "n", "", ""); err != nil {
 		t.Fatalf("blank category should still default to other: %v", err)
+	}
+}
+
+// #664: the note is the row's human-readable identity, so every write —
+// expense, income and transfer — rejects a missing or blank note. An edit
+// that leaves the existing note untouched stays valid.
+func TestNoteIsRequiredOnWrite(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
+		t.Fatalf("seed HDFC: %v", err)
+	}
+	for _, typ := range []string{"expense", "income", "transfer"} {
+		dst := ""
+		cat := "groceries"
+		if typ == "transfer" {
+			dst = "Cash"
+			cat = "other"
+		}
+		for _, note := range []string{"", "   "} {
+			if _, _, err := s.Insert(ctx, "2026-09-01", 1000, typ, cat, "HDFC", dst, note, "", ""); err == nil {
+				t.Fatalf("%s with note %q was accepted; expected the note requirement", typ, note)
+			} else if !containsStr(err.Error(), "note") {
+				t.Fatalf("%s blank note: got %v, want a note error", typ, err)
+			}
+		}
+	}
+	id, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "groceries", "Cash", "", "kept", "", "")
+	if err != nil {
+		t.Fatalf("seed: %v", err)
+	}
+	// An edit that does not touch the note stays valid.
+	if _, err := s.EditTransaction(ctx, id, nil, nil, nil, nil, nil, nil, nil); err != nil {
+		t.Fatalf("noteless edit should stay valid: %v", err)
+	}
+	// Clearing the note is rejected, and the stored note survives.
+	for _, blank := range []string{"", "   "} {
+		n := blank
+		if _, err := s.EditTransaction(ctx, id, nil, nil, nil, nil, nil, nil, &n); err == nil {
+			t.Fatalf("clearing note to %q was accepted", blank)
+		} else if !containsStr(err.Error(), "note") {
+			t.Fatalf("clearing note: got %v, want a note error", err)
+		}
+	}
+	rows, err := s.Match(ctx, map[string]any{"id": id})
+	if err != nil || len(rows) != 1 || rows[0]["note"] != "kept" {
+		t.Fatalf("rejected clear changed the stored note: %v %v", rows, err)
 	}
 }
 
 func TestIdempotencyKeyMakesARetryANoOp(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	id1, created1, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "", "", "retry-1")
+	id1, created1, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "n", "", "retry-1")
 	if err != nil || !created1 {
 		t.Fatalf("first: created=%v err=%v", created1, err)
 	}
-	id2, created2, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "", "", "retry-1")
+	id2, created2, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "n", "", "retry-1")
 	if err != nil {
 		t.Fatalf("retry: %v", err)
 	}
@@ -687,11 +734,11 @@ func TestOverlongIdempotencyKeyIsRejectedNotTruncated(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	atLimit := strings.Repeat("k", IdempotencyKeyMax)
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "Cash", "", "", "", atLimit); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "Cash", "", "n", "", atLimit); err != nil {
 		t.Fatalf("a key of exactly the limit must be accepted: %v", err)
 	}
 	over := atLimit + "X"
-	if _, _, err := s.Insert(ctx, "2026-09-01", 9900, "expense", "other", "Cash", "", "", "", over); err == nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 9900, "expense", "other", "Cash", "", "n", "", over); err == nil {
 		t.Fatal("an overlong key was accepted; it would collide with its own prefix")
 	} else if !containsStr(err.Error(), "shorter key") {
 		t.Fatalf("the error does not say how to fix it: %v", err)
@@ -708,13 +755,13 @@ func TestUnarchiveRestoresWrites(t *testing.T) {
 	if _, ok, err := s.ArchiveAccount(ctx, "Cash"); err != nil || !ok {
 		t.Fatalf("archive: %v %v", ok, err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "Cash", "", "", "", ""); err == nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "Cash", "", "n", "", ""); err == nil {
 		t.Fatal("an archived account accepted a write")
 	}
 	if _, ok, err := s.UnarchiveAccount(ctx, "Cash"); err != nil || !ok {
 		t.Fatalf("unarchive: %v %v", ok, err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "Cash", "", "n", "", ""); err != nil {
 		t.Fatalf("unarchived account still refuses writes: %v", err)
 	}
 }
@@ -730,13 +777,13 @@ func TestArchiveUnarchiveTrimNamesLikeWrites(t *testing.T) {
 	} else if name != "Cash" {
 		t.Fatalf("archive echoed %q, want the stored name %q", name, "Cash")
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "Cash", "", "", "", ""); err == nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "Cash", "", "n", "", ""); err == nil {
 		t.Fatal("a padded-archived account still accepts writes")
 	}
 	if _, ok, err := s.UnarchiveAccount(ctx, "  Cash  "); err != nil || !ok {
 		t.Fatalf("padded unarchive missed: %v %v", ok, err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", " Cash ", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", " Cash ", "", "n", "", ""); err != nil {
 		t.Fatalf("unarchived account still refuses padded writes: %v", err)
 	}
 }
@@ -744,11 +791,11 @@ func TestArchiveUnarchiveTrimNamesLikeWrites(t *testing.T) {
 func TestDeleteByIDLeavesSiblings(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	id1, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "", "", "")
+	id1, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "n", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	n, err := s.Delete(ctx, map[string]any{"id": id1})
@@ -768,7 +815,7 @@ func TestMatchIsADryRun(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	for i := 0; i < 2; i++ {
-		if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+		if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -791,7 +838,7 @@ func TestMatchIsADryRun(t *testing.T) {
 func TestMatchByIdResolvesOneRow(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	tid, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "", "", "")
+	tid, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "n", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -817,7 +864,7 @@ func TestMatchByIdResolvesOneRow(t *testing.T) {
 func TestMatchFloatAmountConvertsToPaise(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1010, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1010, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.Match(ctx, map[string]any{"amount": 10.1})
@@ -865,7 +912,7 @@ func TestQueryNamesItsAccounts(t *testing.T) {
 	if _, err := s.CreateAccount(ctx, "HDFC", 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	rows, _, err := s.Query(ctx, "2026-09-01", "2026-09-30", nil, nil, nil, 0, 0)
@@ -892,7 +939,7 @@ func TestQueryNamesItsAccounts(t *testing.T) {
 func TestQueryReturnsIdsForDeleteById(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	rows, _, err := s.Query(ctx, "2026-09-01", "2026-09-30", nil, nil, nil, 0, 0)
@@ -914,7 +961,7 @@ func TestQueryReturnsIdsForDeleteById(t *testing.T) {
 func TestFiltersAreCaseInsensitiveLikeWrites(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	upperType, upperCat := "Expense", "Groceries"
@@ -937,7 +984,7 @@ func TestFiltersAreCaseInsensitiveLikeWrites(t *testing.T) {
 func TestIdempotencyKeyRejectsDifferentPayload(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "", "", "same-key"); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "n", "", "same-key"); err != nil {
 		t.Fatal(err)
 	}
 	cases := []struct {
@@ -952,7 +999,7 @@ func TestIdempotencyKeyRejectsDifferentPayload(t *testing.T) {
 		{"different type", "2026-09-01", 30000, "income", "groceries", "Cash", ""},
 	}
 	for _, c := range cases {
-		if _, _, err := s.Insert(ctx, c.date, c.amount, c.typ, c.cat, c.acct, c.dst, "", "", "same-key"); err == nil {
+		if _, _, err := s.Insert(ctx, c.date, c.amount, c.typ, c.cat, c.acct, c.dst, "n", "", "same-key"); err == nil {
 			t.Fatalf("%s was accepted under a reused key; expected a mismatch rejection", c.name)
 		} else if !containsStr(err.Error(), "idempotency_key") {
 			t.Fatalf("%s error %q does not name the key", c.name, err)
@@ -995,12 +1042,12 @@ func TestLongNoteTruncatesOnUTF8Boundary(t *testing.T) {
 func TestInsertRejectsNonCalendarDate(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, _, err := s.Insert(ctx, "2026-02-30", 1000, "expense", "other", "Cash", "", "", "", ""); err == nil {
+	if _, _, err := s.Insert(ctx, "2026-02-30", 1000, "expense", "other", "Cash", "", "n", "", ""); err == nil {
 		t.Fatal("non-calendar date was stored; the query bounds reject it")
 	} else if !containsStr(err.Error(), "real calendar date") {
 		t.Fatalf("error %q does not explain the calendar problem", err)
 	}
-	if _, _, err := s.Insert(ctx, " 2026-09-01 ", 1000, "expense", "other", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, " 2026-09-01 ", 1000, "expense", "other", "Cash", "", "n", "", ""); err != nil {
 		t.Fatalf("padded date should trim like reads: %v", err)
 	}
 	rows, _, err := s.Query(ctx, "2026-09-01", "2026-09-30", nil, nil, nil, 0, 0)
@@ -1083,7 +1130,7 @@ func TestAccountFilterMatchesEitherSideOfTransfer(t *testing.T) {
 	if _, err := s.CreateAccount(ctx, "HDFC", 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	receiver := "Cash"
@@ -1102,7 +1149,7 @@ func TestAccountFilterMatchesEitherSideOfTransfer(t *testing.T) {
 func TestDeleteDateFilterTrimsLikeWrites(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.Match(ctx, map[string]any{"date": " 2026-09-01 "})
@@ -1117,7 +1164,7 @@ func TestPaiseArithmeticIsExact(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	for i := 0; i < 3; i++ {
-		if _, _, err := s.Insert(ctx, "2026-09-01", 10, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+		if _, _, err := s.Insert(ctx, "2026-09-01", 10, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1140,7 +1187,7 @@ func TestIntegerPaiseRoundTrips(t *testing.T) {
 	ctx := context.Background()
 	// Paise are integers end to end: no float crosses the surface, so there
 	// is nothing to round — odd values like 1055 store and read back exactly.
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1055, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1055, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	rows, _, err := s.Query(ctx, "2026-09-01", "2026-09-30", nil, nil, nil, 0, 0)
@@ -1160,16 +1207,16 @@ func TestNonPositiveAmountsAreRejected(t *testing.T) {
 	ctx := context.Background()
 	// Paise are integers end to end, so sub-paise input is unrepresentable by
 	// construction; the only invalid amounts are zero and negative.
-	if _, _, err := s.Insert(ctx, "2026-09-01", 0, "expense", "other", "Cash", "", "", "", ""); err == nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 0, "expense", "other", "Cash", "", "n", "", ""); err == nil {
 		t.Fatal("a zero amount was stored; zero means absent and cannot narrow a delete")
 	} else if !containsStr(err.Error(), "positive") {
 		t.Fatalf("error %q does not demand a positive amount", err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", -5, "expense", "other", "Cash", "", "", "", ""); err == nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", -5, "expense", "other", "Cash", "", "n", "", ""); err == nil {
 		t.Fatal("a negative amount was stored")
 	}
 	// The 1-paise minimum stores and reads back exactly.
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatalf("1-paise amount rejected: %v", err)
 	}
 }
@@ -1268,7 +1315,7 @@ func TestLegacyFloatDocsMigrateToPaise(t *testing.T) {
 		t.Fatalf("second EnsureSchema: %v", err)
 	}
 	// New writes compose with migrated balances exactly.
-	if _, _, err := s.Insert(ctx, "2026-09-02", 50, "expense", "other", "Legacy", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-02", 50, "expense", "other", "Legacy", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.ListAccounts(ctx, false)
@@ -1291,7 +1338,7 @@ func TestQueryPaginationSlicesAndTotals(t *testing.T) {
 	ctx := context.Background()
 	for i := 1; i <= 5; i++ {
 		day := fmt.Sprintf("2026-09-%02d", i)
-		if _, _, err := s.Insert(ctx, day, int64(i*10000), "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+		if _, _, err := s.Insert(ctx, day, int64(i*10000), "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1355,7 +1402,7 @@ func TestQuerySameDayRowsFollowInsertionOrder(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	for _, amt := range []int64{10000, 20000, 30000} {
-		if _, _, err := s.Insert(ctx, "2026-09-15", amt, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+		if _, _, err := s.Insert(ctx, "2026-09-15", amt, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1403,7 +1450,7 @@ func TestHexShapedAccountNameResolvesByName(t *testing.T) {
 	if _, err := s.CreateAccount(ctx, hexName, 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", hexName, "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", hexName, "", "n", "", ""); err != nil {
 		t.Fatalf("hex-shaped account name failed via log path: %v", err)
 	}
 	rows, _, err := s.Query(ctx, "2026-09-01", "2026-09-30", nil, nil, &hexName, 0, 0)
@@ -1436,13 +1483,13 @@ func TestArchiveAcceptsIdHexLikeOtherPaths(t *testing.T) {
 	if _, ok, err := s.ArchiveAccount(ctx, id); err != nil || !ok {
 		t.Fatalf("archive by id missed: %v %v", ok, err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "HDFC", "", "", "", ""); err == nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "HDFC", "", "n", "", ""); err == nil {
 		t.Fatal("id-archived account still accepts writes")
 	}
 	if _, ok, err := s.UnarchiveAccount(ctx, id); err != nil || !ok {
 		t.Fatalf("unarchive by id missed: %v %v", ok, err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "HDFC", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", "HDFC", "", "n", "", ""); err != nil {
 		t.Fatalf("id-unarchived account still refuses writes: %v", err)
 	}
 }
@@ -1502,10 +1549,10 @@ func TestUnknownTypeStillFailsWhileUnknownRefsEmptyOut(t *testing.T) {
 func TestDeleteByTypeFilter(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 500000, "income", "salary", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 500000, "income", "salary", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.Match(ctx, map[string]any{"type": "Expense"})
@@ -1530,13 +1577,13 @@ func TestDeleteByTypeFilter(t *testing.T) {
 func TestQuerySorted(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, _, err := s.Insert(ctx, "2026-09-01", 50000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 50000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-02", 10000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-02", 10000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-03", 30000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-03", 30000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	// Default: date-ascending.
@@ -1590,10 +1637,10 @@ func TestQuerySorted(t *testing.T) {
 	}
 	// Equal amounts keep the _id tiebreak in the sort's own direction: insert
 	// two same-amount rows and read amount-desc — the later _id comes first.
-	if _, _, err := s.Insert(ctx, "2026-09-10", 70000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-10", 70000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-11", 70000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-11", 70000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	rows, _, err = s.QuerySorted(ctx, "2026-09-10", "2026-09-11", nil, nil, nil, "amount", "desc", 0, 0)
@@ -1632,11 +1679,11 @@ func TestSoftDeleteLifecycle(t *testing.T) {
 
 	// Flag instead of removing: the row vanishes from every read path at
 	// once, but still exists underneath with deletedAt set.
-	id1, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "", "", "")
+	id1, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "n", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	if n, err := s.Delete(ctx, map[string]any{"id": id1}); err != nil || n != 1 {
@@ -1727,7 +1774,7 @@ func TestSoftDeleteLifecycle(t *testing.T) {
 	if _, err := s.CreateCategory(ctx, "gifts"); err != nil {
 		t.Fatal(err)
 	}
-	id2, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "gifts", "Cash", "", "", "", "")
+	id2, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "gifts", "Cash", "", "n", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1744,20 +1791,20 @@ func TestSoftDeleteLifecycle(t *testing.T) {
 	// Idempotency survives the flag as a rejection, not a silent no-op: the
 	// id a replay would hand back is invisible in every read until restored,
 	// so returning it would read as a write that never landed.
-	id3, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "", "", "retry-x")
+	id3, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "n", "", "retry-x")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.Delete(ctx, map[string]any{"id": id3}); err != nil {
 		t.Fatal(err)
 	}
-	id4, created, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "", "", "retry-x")
+	id4, created, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "Cash", "", "n", "", "retry-x")
 	if err == nil || created || id4 != "" {
 		t.Fatalf("replay of soft-deleted row = %s/%v/%v, want a rejection naming restore", id4, created, err)
 	} else if !containsStr(err.Error(), "restore_transactions") {
 		t.Fatalf("replay error %q does not name restore_transactions", err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 99900, "expense", "groceries", "Cash", "", "", "", "retry-x"); err == nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 99900, "expense", "groceries", "Cash", "", "n", "", "retry-x"); err == nil {
 		t.Fatal("different payload under a soft-deleted key was accepted")
 	} else if !containsStr(err.Error(), "mismatch in amount") {
 		t.Fatalf("flagged mismatch error %q does not name the field (must not detour through restore)", err)
@@ -1766,7 +1813,7 @@ func TestSoftDeleteLifecycle(t *testing.T) {
 	// Editing a flagged row fails upfront naming restore — succeeding would
 	// leave it flagged (balances unmoved) while the readback reports 0 rows
 	// as a fake glitch.
-	id5, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "", "", "")
+	id5, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "n", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

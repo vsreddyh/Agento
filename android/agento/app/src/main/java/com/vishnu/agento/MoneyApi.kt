@@ -380,7 +380,8 @@ class MoneyApi(context: Context) {
         }
 
     /** Logs one income, expense or transfer row. `date` defaults to today
-     * (IST) server-side when blank. The idempotency key is the caller's:
+     * (IST) server-side when blank. `note` is required server-side (#664):
+     * blank omits it here so the server rejects with a 422. The idempotency key is the caller's:
      * pass one per log sheet (stable across that sheet's retries) so an
      * ambiguous failure followed by another Save replays as a no-op instead
      * of a second row. Returns the stored row id. */
@@ -408,8 +409,8 @@ class MoneyApi(context: Context) {
 
     /** Edits one transaction by id; null/absent fields are left alone and
      * blank values are passed through (the server treats whitespace-only
-     * as no-change, except a note which clears). Returns true when the
-     * row actually changed. */
+     * as no-change — except a blank note, which it rejects, #664).
+     * Returns true when the row actually changed. */
     suspend fun editTransaction(
         id: String,
         amountPaise: Long? = null,

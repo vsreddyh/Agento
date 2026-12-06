@@ -114,7 +114,7 @@ func moneyPaiseField(fields map[string]any, key string) (int64, bool, error) {
 
 // moneyStrPtr maps a JSON string field to the store's edit pointer
 // convention: absent or null means no change. Whether blank means no change
-// or "clear" is per field (the note clears, everything else ignores blanks),
+// or "reject" is per field (a blank note is rejected, everything else ignores blanks),
 // so callers normalize before passing.
 func moneyStrPtr(fields map[string]any, key string) (*string, bool, error) {
 	v, ok := fields[key]
@@ -216,6 +216,12 @@ func moneyLogTransaction(w http.ResponseWriter, r *http.Request) {
 		writeMoneyErr(w, &money.StoreError{Msg: fmt.Sprintf("log_transaction amount_paise must be > 0 — got %d", amount)})
 		return
 	}
+	// Required like amount, before any store touch (nil-store wiring):
+	// missing or whitespace-only is rejected, never stored (#664).
+	if strings.TrimSpace(noteRaw) == "" {
+		writeMoneyErr(w, &money.StoreError{Msg: "log_transaction note is required"})
+		return
+	}
 	store, ok := moneyStore(w)
 	if !ok {
 		return
@@ -259,7 +265,7 @@ func moneyLogTransaction(w http.ResponseWriter, r *http.Request) {
 
 // moneyEditTransaction patches one row by id. Every field is optional and
 // null/absent means no change; blank means no change except on note, where
-// "" or whitespace-only clears it (trimmed first, like the MCP verb). At
+// "" or whitespace-only is rejected (trimmed first, like the MCP verb). At
 // least one field must be supplied — the MCP verb rejects an empty edit
 // with the same sentence (the store itself would succeed with
 // changed:false).
@@ -352,8 +358,9 @@ func moneyEditTransaction(w http.ResponseWriter, r *http.Request) {
 		writeMoneyErr(w, &money.StoreError{Msg: "amount_paise must be positive"})
 		return
 	}
-	// Note is the exception: null/absent means no change, but "" or
-	// whitespace-only clears it — so the value is trimmed first (the MCP
+	// Note is the exception to the blank-means-no-change rule: null/absent
+	// means no change, but "" or whitespace-only is rejected (#664) —
+	// clearing the note would untitle the row. Trimmed first (the MCP
 	// edit_transaction rule), unlike log which stores whitespace as-is.
 	note, notePresent, err := moneyStrPtr(fields, "note")
 	if err != nil {
@@ -363,6 +370,10 @@ func moneyEditTransaction(w http.ResponseWriter, r *http.Request) {
 	var noteArg *string
 	if notePresent {
 		t := strings.TrimSpace(*note)
+		if t == "" {
+			writeMoneyErr(w, &money.StoreError{Msg: "edit_transaction note must not be blank"})
+			return
+		}
 		noteArg = &t
 	}
 	if amount == nil && typ == nil && category == nil && account == nil &&

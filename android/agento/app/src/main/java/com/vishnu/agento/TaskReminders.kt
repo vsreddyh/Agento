@@ -194,9 +194,10 @@ internal fun leadCopy(minutes: Long): String {
  * distinguishable at a glance in a notification stack.
  *
  * [dueLine] is retained for signature stability (callers pass the window
- * lines they already computed); [startLine] likewise. When the task could
- * not be fetched, [overdueElapsed] is null and the wording degrades to the
- * bare fact rather than inventing a duration.
+ * lines they already computed); [startLine] likewise. [overdueElapsed]
+ * is null when the due time is unparseable, and the wording degrades to
+ * the bare fact rather than inventing a duration. (A failed fetch never
+ * reaches here — it posts nothing and re-arms for a retry.)
  */
 internal fun reminderMessage(
     kind: ReminderKind,
@@ -266,19 +267,12 @@ internal fun reminderToggleSub(exactGranted: Boolean): String =
     if (exactGranted) REMINDER_TOGGLE_SUB
     else "$REMINDER_TOGGLE_SUB $INEXACT_BADGE_SHORT."
 
-/** Short badge shared by the toggle sub and the collapsed notification line. */
-internal const val INEXACT_BADGE_SHORT = "Inexact — reminders may be late"
-
 /**
- * Expanded-view badge for one posted reminder (#436): the per-alarm half
- * of the same downgrade. Null when exact, so call sites add it blindly.
+ * Short badge for the settings toggle sub only ([reminderToggleSub]):
+ * posted notifications never carry inexact copy — the grant state lives
+ * in Settings, not in every alert.
  */
-internal const val INEXACT_ALARM_NOTICE =
-    "Inexact alarm — may arrive late. Allow exact alarms in system settings for on-time reminders."
-
-/** [INEXACT_ALARM_NOTICE] when the exact grant is missing, else null. */
-internal fun inexactAlarmNotice(exactGranted: Boolean): String? =
-    if (exactGranted) null else INEXACT_ALARM_NOTICE
+internal const val INEXACT_BADGE_SHORT = "Inexact — reminders may be late"
 
 /**
  * Live exact-alarm grant (single inventory for every reader).
@@ -761,6 +755,24 @@ object TaskReminders {
      */
     @Synchronized
     internal fun rearmOverdue(context: Context, taskId: String) {
+        rearmForRetry(context, taskId, ReminderKind.Overdue)
+    }
+
+    /**
+     * Re-arm one reminder point for a retry after a fetch failure (all
+     * kinds, not just the nag): the alarm already fired and was consumed,
+     * and staying quiet would end a one-shot with no next attempt until
+     * some unrelated edit happened to re-derive it. Best-effort: the
+     * retry refetches, and a recovered server posts for real — unless a
+     * successful [refresh] wins the race first, which cancels this past
+     * point (only nags are carried there) and supersedes it with the
+     * current Due/Overdue schedule. Either way the user is still covered.
+     * A gone/rescheduled task drops through the normal paths, and a
+     * still-dead server re-arms again. Arms outside the cap and does not
+     * touch PREF_BUDGET, like the nag, so no orphan survives recovery.
+     */
+    @Synchronized
+    internal fun rearmForRetry(context: Context, taskId: String, kind: ReminderKind) {
         // Arms outside the cap and does not touch PREF_BUDGET: killing a
         // live nag mid-cycle to honour a budget is worse than briefly
         // exceeding one. The reported budget is therefore exact only after
@@ -768,10 +780,10 @@ object TaskReminders {
         //
         // Synchronised on the object, like every other writer of PREF_ARMED:
         // this is a read-modify-write against a set [refresh] replaces
-        // wholesale, so a nag firing mid-refresh must not have its key
+        // wholesale, so a point firing mid-refresh must not have its key
         // overwritten by that refresh finishing a moment later.
         val appCtx = context.applicationContext
-        val key = alarmKey(taskId, ReminderKind.Overdue)
+        val key = alarmKey(taskId, kind)
         val at = System.currentTimeMillis() + OVERDUE_EVERY_MINUTES * 60_000L
         armAlarm(appCtx, key, at)
         val armed = prefs(appCtx).getStringSet(PREF_ARMED, emptySet()).orEmpty()
@@ -820,14 +832,8 @@ object TaskReminders {
      * Set one alarm, exact when the OS grants it and inexact otherwise.
      * A revoked grant between the check and the call throws
      * SecurityException; falling back per alarm keeps one revocation from
-     * aborting the loop.
-     *
-     * The inexactness rides along as an intent extra ([EXTRA_REMINDER_INEXACT]),
-     * so the receiver badges what was actually armed (#436): a live re-read
-     * at fire time could disagree either way (grant allowed after an
-     * inexact arm, or revoked after an exact one). The SecurityException
-     * retry re-flags too — that alarm went out inexact despite the grant
-     * read saying exact.
+     * aborting the loop. The mode is not recorded: posted notifications
+     * never carry inexact copy (the grant state lives in Settings).
      */
     private fun armAlarm(appCtx: Context, key: String, at: Long) {
         val mgr = appCtx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
@@ -835,18 +841,18 @@ object TaskReminders {
         val armedOk = runCatching {
             if (exact) {
                 mgr.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP, at, operation(appCtx, key, inexact = false),
+                    AlarmManager.RTC_WAKEUP, at, operation(appCtx, key),
                 )
             } else {
                 mgr.setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP, at, operation(appCtx, key, inexact = true),
+                    AlarmManager.RTC_WAKEUP, at, operation(appCtx, key),
                 )
             }
         }.isSuccess
         if (!armedOk && exact) {
             runCatching {
                 mgr.setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP, at, operation(appCtx, key, inexact = true),
+                    AlarmManager.RTC_WAKEUP, at, operation(appCtx, key),
                 )
             }
         }
@@ -951,7 +957,7 @@ object TaskReminders {
         ReminderTts.dropAll(appCtx)
     }
 
-    private fun operation(appCtx: Context, key: String, inexact: Boolean = false): PendingIntent {
+    private fun operation(appCtx: Context, key: String): PendingIntent {
         // Split on the LAST '#': the kind is a fixed suffix, so an id that
         // itself contained one would otherwise truncate the task id. Ids are
         // hex ObjectIds today, so this is belt-and-braces.
@@ -963,10 +969,9 @@ object TaskReminders {
         val fire = Intent(appCtx, TaskAlarmReceiver::class.java)
             .putExtra(TaskWidget.EXTRA_TASK_ID, taskId)
             .putExtra(EXTRA_REMINDER_KIND, kind)
-            // Arm-time inexactness (#436): extras don't count for
-            // PendingIntent identity, so cancelling with the default still
-            // matches an alarm armed with the flag set.
-            .putExtra(EXTRA_REMINDER_INEXACT, inexact)
+            // Extras don't count for PendingIntent identity, so the
+            // data URI above is what keeps one task's action from
+            // completing another.
             // The path segment is encoded: a '/' in an id would otherwise
             // change the URI's structure and break PendingIntent identity.
             .setData("agento://reminder/${Uri.encode(taskId)}/$kind".toUri())
@@ -980,21 +985,15 @@ object TaskReminders {
 /** Which reminder point fired; mirrors [ReminderKind.key]. */
 internal const val EXTRA_REMINDER_KIND = "agento.reminder.kind"
 
-/**
- * Whether this alarm went out inexact (#436). Written by [TaskReminders]
- * at arm time; absent on alarms armed before the flag existed, where the
- * receiver falls back to the live grant.
- */
-internal const val EXTRA_REMINDER_INEXACT = "agento.reminder.inexact"
-
 private fun reminderKindOrNull(raw: String?): ReminderKind? =
     ReminderKind.entries.firstOrNull { it.key == raw }
 
 /** Fires a due task's notification; tap deep-links to its detail sheet.
  * Name lookup runs off-thread via goAsync so a slow network can never
- * ANR the broadcast — the alert still posts on fallback title if lookup
- * fails. The scope is file-shared (like [TaskReminders]'s), not per
- * broadcast, so fired receivers leave nothing behind. */
+ * ANR the broadcast — a failed lookup posts nothing at all (no
+ * "couldn't load details" alert). The scope is file-shared (like
+ * [TaskReminders]'s), not per broadcast, so fired receivers leave nothing
+ * behind. */
 class TaskAlarmReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -1005,14 +1004,10 @@ class TaskAlarmReceiver : BroadcastReceiver() {
         // at the deadline, never a nag loop.
         val kind = reminderKindOrNull(intent.getStringExtra(EXTRA_REMINDER_KIND))
             ?: ReminderKind.Due
-        // Arm-time inexactness (#436) travels to [post]: the grant may
-        // have flipped either way since this alarm went out.
-        val armedInexact = intent.getBooleanExtra(EXTRA_REMINDER_INEXACT, false)
-        val armedInexactKnown = intent.hasExtra(EXTRA_REMINDER_INEXACT)
         val pending = goAsync()
         alarmScope.launch {
             try {
-                post(context.applicationContext, taskId, kind, armedInexact, armedInexactKnown)
+                post(context.applicationContext, taskId, kind)
             } finally {
                 pending.finish()
             }
@@ -1023,8 +1018,6 @@ class TaskAlarmReceiver : BroadcastReceiver() {
         appCtx: Context,
         taskId: String,
         kind: ReminderKind,
-        armedInexact: Boolean,
-        armedInexactKnown: Boolean,
     ) {
         // Off means off at both ends of the fetch: a disable landing
         // before it skips the network entirely, and one landing inside
@@ -1047,15 +1040,13 @@ class TaskAlarmReceiver : BroadcastReceiver() {
         // One indexed lookup, not the whole open list: the receiver knows
         // the id, and `GET /api/tasks/{id}` answers in one query where the
         // list made every nag quadratic (#168). Null means gone
-        // (done/deleted after arming — drop the alarm, stay silent); a
-        // failed fetch is unknowable, so the alert still goes out — marked
-        // as a failed fetch (#431), never as clean generic data.
+        // (done/deleted after arming — drop the alarm, stay silent).
         val outcome = withTimeoutOrNull(10_000) {
             TasksApi(appCtx).get(taskId)
         }
-        // Success-gated: a failed fetch still yields a non-null outcome
-        // (only a timeout is null), and cancelling on failure would
-        // silently drop the alarm for a task that is still open.
+        // Success-gated: only a successful fetch yields a task. A
+        // failed fetch (or timeout) returns below without posting —
+        // never a "couldn't load details" alert.
         val task = outcome?.getOrNull()
         // Second half of the entry gate above: a disable inside the fetch
         // window drops here, before any visual, rearm or speech.
@@ -1068,6 +1059,18 @@ class TaskAlarmReceiver : BroadcastReceiver() {
             TaskReminders.cancelPosted(appCtx, taskId)
             return
         }
+        // No server, no notification: a "couldn't load details" alert is
+        // worse than silence in a production shade. The point re-arms for
+        // a retry (any kind — a dropped one-shot has no other next
+        // attempt). Best-effort: the next successful refresh supersedes
+        // the retry with the current Due/Overdue schedule if it wins the
+        // race, so the user is covered either way.
+        if (outcome?.isSuccess != true) {
+            if (TaskReminders.isEnabled(appCtx)) {
+                TaskReminders.rearmForRetry(appCtx, taskId, kind)
+            }
+            return
+        }
         // The overdue nag is the one self-repeating point: keep it going
         // only while the task is still open and still past due, so
         // completing, deleting or rescheduling it stops the nagging. The
@@ -1076,40 +1079,29 @@ class TaskAlarmReceiver : BroadcastReceiver() {
         // the flag): acting here would let a disable between rearm and
         // the final notify gate resurrect the nag over the wiped set
         // (#470 review).
+        // Fetch failure returns above, so reaching here means the fetch
+        // worked: `task` is non-null (a gone task returned with it).
         var rearmNag = false
         if (kind == ReminderKind.Overdue) {
             val due = task?.let { dueMillisOrNull(it.dueDate, it.dueTime) }
             if (task != null && due != null && due <= System.currentTimeMillis()) {
                 rearmNag = true
-            } else if (outcome?.isSuccess == true) {
-                // The fetch worked and the task is no longer past due: it
-                // was rescheduled, so stop the nag and say nothing. Past
-                // points' failure notices go too — they describe a schedule
-                // that no longer exists (#434 review) — and so does their
-                // queued speech (#470 review).
+            } else {
+                // The task is no longer past due: it was rescheduled, so
+                // stop the nag and say nothing. Past points' failure
+                // notices go too — they describe a schedule that no longer
+                // exists (#434 review) — and so does their queued speech
+                // (#470 review).
                 TaskReminders.cancelOne(appCtx, taskId)
                 ReminderTts.cancelFailures(appCtx, taskId)
                 ReminderTts.dropTask(appCtx, taskId)
                 return
-            } else {
-                // Fetch failed: unknowable, so keep the cadence rather than
-                // guessing. This alarm is already consumed, and refresh
-                // carries an armed key instead of re-creating it — so
-                // staying quiet here would end the nag until some unrelated
-                // edit happened to re-derive it. The next successful fetch
-                // drops it the moment the task is gone or rescheduled.
-                // Deferred like the still-due arm above.
-                rearmNag = true
             }
         }
-        val name = task?.name.orEmpty().ifEmpty {
-            // Failed fetch, not a blank-titled task (#431): reaching here
-            // with task == null means the lookup failed (a gone task
-            // returns early above), so the title must say so instead of
-            // posting the clean generic "Task due".
-            if (outcome?.isSuccess != true) "$FALLBACK_TASK_NAME — couldn't load details"
-            else FALLBACK_TASK_NAME
-        }
+        // Fetch failure returns above, and a gone task returns with
+        // it — so reaching here with no name means a blank-titled task,
+        // never a failed lookup.
+        val name = task?.name.orEmpty().ifEmpty { FALLBACK_TASK_NAME }
         val today = LocalDate.now(IST)
         val dueLine = if (task != null) {
             friendlyDue(task.dueDate, task.dueTime, today)
@@ -1139,8 +1131,8 @@ class TaskAlarmReceiver : BroadcastReceiver() {
         val message = run {
             // #287: the overdue line names how long past due, computed from
             // the parsed due instant — never from rendered text. Null when
-            // the fetch failed or the due time is unparseable, and the
-            // message then degrades to the bare fact.
+            // the due time is unparseable, and the message then degrades
+            // to the bare fact.
             reminderMessage(
                 kind, dueLine, startLine, elapsed,
                 BehaviourSettings.reminderLeadMinutes(appCtx),
@@ -1148,32 +1140,16 @@ class TaskAlarmReceiver : BroadcastReceiver() {
         }
         // Locals: task is nullable and conditions below don't smart-cast.
         val taskDesc = task?.description.orEmpty()
-        // Expanded view: the message, the task's own description, the bare
-        // start-to-due window ("8:30 to 9:00"), and the inexact badge when
-        // the alarm went out inexact (#436).
+        // Expanded view: the message, the task's own description and the
+        // bare start-to-due window ("8:30 to 9:00").
         // Deliberately not a dump of every field — the repeat rule, the
         // parallel flag and the estimate are things to look up in the app,
         // not to read on a lock screen (issue #160).
         val window = task?.let { reminderWindowLine(it) }.orEmpty()
-        val fetchFailed = outcome?.isSuccess != true
-        // Inexact badge (#436): what was actually armed, not a live
-        // re-read — the grant may have flipped either way between arming
-        // and firing. Pre-flag alarms (armed before the extra existed)
-        // fall back to the live grant, the best signal available.
-        val inexact = if (armedInexactKnown) {
-            armedInexact
-        } else {
-            !canScheduleExactAlarms(appCtx)
-        }
-        val inexactNotice = inexactAlarmNotice(!inexact)
         val big = buildList {
             add(message)
-            // The alert still fires (a missed alarm is worse than an ugly
-            // one) but never looks healthy (#431).
-            if (fetchFailed) add("Task details couldn't be loaded — check the server connection.")
             if (taskDesc.isNotEmpty()) add(taskDesc)
             if (window.isNotEmpty()) add(window)
-            if (inexactNotice != null) add(inexactNotice)
         }.joinToString("\n")
         // Inline complete runs in the background receiver (no visible UI:
         // completes, refreshes widget/alarms). Data URI + own request
@@ -1228,9 +1204,6 @@ class TaskAlarmReceiver : BroadcastReceiver() {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(tap)
-            // Collapsed badge (#436): the shade row names the inexact mode
-            // without expanding; the expanded view repeats it last (above).
-            .apply { if (inexactNotice != null) setSubText(INEXACT_BADGE_SHORT) }
             // No icon (0): framework checkables render badly as action
             // icons on some OEMs.
             .addAction(0, "Completed", done)

@@ -134,7 +134,7 @@ func TestMoneyTransactionsDescPagesFromNewest(t *testing.T) {
 	}
 	for d := 1; d <= 5; d++ {
 		day := "2026-09-0" + string(rune('0'+d))
-		if _, _, err := ms.Insert(ctx, day, int64(d*1000), "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+		if _, _, err := ms.Insert(ctx, day, int64(d*1000), "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
