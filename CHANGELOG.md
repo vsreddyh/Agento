@@ -8,6 +8,20 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [10.0.1]
+- **Reminders: no more noisy alerts.**
+  Posted notifications no longer carry the "inexact alarm" warning — the
+  exact-alarm grant state lives in Settings (Task reminders toggle sub and
+  hint), not in every alert. A reminder whose task can't be fetched (server
+  unreachable) posts nothing at all instead of a "couldn't load details"
+  alert; the overdue nag still re-arms so the next attempt posts for real.
+- **Money: note required on every transaction write (#664).**
+  `log_transaction` rejects a missing or blank note for all three types
+  (expense, income, transfer), and `edit_transaction` rejects clearing the
+  note to blank — an edit that leaves the note untouched stays valid. The
+  note is the row's human-readable identity; existing untitled rows keep
+  working.
+
 ## [10.0.0]
 - **Money accounts no longer have a type (#662). BREAKING.**
   Name, balance and archived state only — the cash/bank/card/wallet/other

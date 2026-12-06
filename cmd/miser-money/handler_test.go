@@ -228,7 +228,7 @@ func TestQueryTransactionsSortEchoAndOrder(t *testing.T) {
 		date  string
 		paise int64
 	}{{"2026-03-01", 50000}, {"2026-03-02", 10000}, {"2026-03-03", 30000}} {
-		if _, _, err := store.Insert(ctx, row.date, row.paise, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+		if _, _, err := store.Insert(ctx, row.date, row.paise, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -406,7 +406,7 @@ func TestEditTransactionRejectsEmptyEdit(t *testing.T) {
 func TestLogTransactionRejectsUnknownCategory(t *testing.T) {
 	withTestStore(t)
 	_, errMsg := callTool(t, "log_transaction", map[string]any{
-		"type": "expense", "amount_paise": 10000, "account": "Cash", "category": "utilities",
+		"type": "expense", "amount_paise": 10000, "account": "Cash", "category": "utilities", "note": "t",
 	})
 	if errMsg == "" {
 		t.Fatal("an unknown category was accepted; it used to be silently stored as 'other'")
@@ -421,7 +421,7 @@ func TestLogTransactionRejectsUnknownCategory(t *testing.T) {
 // is not a real date, so the write is invalid.
 func TestLogTransactionRejectsNonCalendarDate(t *testing.T) {
 	_, errMsg := callTool(t, "log_transaction", map[string]any{
-		"type": "expense", "amount_paise": 10000, "account": "Cash", "date": "2026-02-30",
+		"type": "expense", "amount_paise": 10000, "account": "Cash", "date": "2026-02-30", "note": "t",
 	})
 	if errMsg == "" {
 		t.Fatal("a non-calendar date was accepted; the query bounds reject it")
@@ -639,8 +639,9 @@ func TestCategoryToolsRejectBlankNames(t *testing.T) {
 	}
 }
 
-// Null means no change; "" clears the note. End to end through a test store:
-// log with a note, clear it, read the row back.
+// Null/absent means no change; "" or whitespace-only is rejected (#664).
+// End to end through a test store: log with a note, leave it alone, then
+// try to blank it and read the row back.
 func TestEditTransactionNoteNullVsEmpty(t *testing.T) {
 	withTestStore(t)
 	text, errMsg := callTool(t, "log_transaction", map[string]any{
@@ -669,19 +670,53 @@ func TestEditTransactionNoteNullVsEmpty(t *testing.T) {
 	if rows[0]["note"] != "lunch" {
 		t.Fatalf("omitted note changed the stored note: %v", rows[0]["note"])
 	}
-	// Explicit "" clears it.
-	_, errMsg = callTool(t, "edit_transaction", map[string]any{
-		"id": logged.ID, "note": "",
-	})
-	if errMsg != "" {
-		t.Fatalf("clear: %s", errMsg)
+	// Explicit "" or whitespace-only is rejected, and the stored note stays.
+	for _, blank := range []string{"", "   "} {
+		_, errMsg = callTool(t, "edit_transaction", map[string]any{
+			"id": logged.ID, "note": blank,
+		})
+		if errMsg == "" {
+			t.Fatalf("blank note %q was accepted; expected the note requirement", blank)
+		}
+		if !strings.Contains(errMsg, "note") {
+			t.Errorf("error %q does not name the note", errMsg)
+		}
 	}
 	rows, err = store.Match(context.Background(), map[string]any{"id": logged.ID})
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("re-read: %v %v", len(rows), err)
 	}
-	if n, _ := rows[0]["note"].(string); n != "" {
-		t.Fatalf("empty note did not clear the stored note: %q", n)
+	if rows[0]["note"] != "lunch" {
+		t.Fatalf("rejected blank edit changed the stored note: %v", rows[0]["note"])
+	}
+}
+
+// log_transaction rejects a missing or blank note before any store touch
+// (nil store): the note is the row's human-readable identity (#664).
+func TestLogTransactionRejectsBlankNote(t *testing.T) {
+	// Missing entirely never reaches the handler: the schema marks note
+	// required, so the SDK rejects before any store touch (nil store proves
+	// the wiring — a handler that reached MongoDB would panic).
+	text, _, isErr := callToolFull(t, "log_transaction", map[string]any{
+		"type": "expense", "amount_paise": 10000, "account": "Cash",
+	})
+	if !isErr {
+		t.Fatal("log_transaction without note was accepted; expected the required-field rejection")
+	}
+	if !strings.Contains(text, "note") {
+		t.Errorf("rejection %q does not name the note", text)
+	}
+	// Present-but-blank reaches the handler, which rejects naming the tool.
+	for _, note := range []string{"", "   "} {
+		_, errMsg := callTool(t, "log_transaction", map[string]any{
+			"type": "expense", "amount_paise": 10000, "account": "Cash", "note": note,
+		})
+		if errMsg == "" {
+			t.Fatalf("log_transaction note %q was accepted; expected the note requirement", note)
+		}
+		if !strings.Contains(errMsg, "note") {
+			t.Errorf("error %q does not name the note", errMsg)
+		}
 	}
 }
 
@@ -703,7 +738,7 @@ func TestRestoreTransactionRejectsUnknownAndLive(t *testing.T) {
 		t.Fatal("an unknown id was accepted")
 	}
 	text, errMsg := callTool(t, "log_transaction", map[string]any{
-		"type": "expense", "amount_paise": 10000, "account": "Cash",
+		"type": "expense", "amount_paise": 10000, "account": "Cash", "note": "t",
 	})
 	if errMsg != "" {
 		t.Fatalf("log: %s", errMsg)
@@ -728,7 +763,7 @@ func TestRestoreTransactionRejectsUnknownAndLive(t *testing.T) {
 func TestDeleteFlagsDeletedIdAsAlreadyDeleted(t *testing.T) {
 	withTestStore(t)
 	text, errMsg := callTool(t, "log_transaction", map[string]any{
-		"type": "expense", "amount_paise": 10000, "account": "Cash",
+		"type": "expense", "amount_paise": 10000, "account": "Cash", "note": "t",
 	})
 	if errMsg != "" {
 		t.Fatalf("log: %s", errMsg)
@@ -757,7 +792,7 @@ func TestDeleteFlagsDeletedIdAsAlreadyDeleted(t *testing.T) {
 func TestQueryByIdFlagsDeletedIdAsAlreadyDeleted(t *testing.T) {
 	withTestStore(t)
 	text, errMsg := callTool(t, "log_transaction", map[string]any{
-		"type": "expense", "amount_paise": 10000, "account": "Cash",
+		"type": "expense", "amount_paise": 10000, "account": "Cash", "note": "t",
 	})
 	if errMsg != "" {
 		t.Fatalf("log: %s", errMsg)

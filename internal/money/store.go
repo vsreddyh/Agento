@@ -468,6 +468,13 @@ func (s *Store) Insert(ctx context.Context, date string, amountPaise int64, typ,
 	if amountPaise <= 0 {
 		return "", false, fail("amount_paise must be positive")
 	}
+	// The note is the human-readable identity of a transaction (ledger rows
+	// are titled by it), so an untitled entry is rejected on every write, for
+	// all three types (#664). Trimmed like every other required field: missing
+	// or whitespace-only means absent, never a stored blank.
+	if strings.TrimSpace(note) == "" {
+		return "", false, fail("log_transaction note is required")
+	}
 	paise := amountPaise
 	// Normalized the same way read-path filters are: a write of "Groceries"
 	// and a read of "groceries" refer to the same category, and likewise for
@@ -972,6 +979,11 @@ func (s *Store) EditTransaction(ctx context.Context, id string, amountPaise *int
 		newDate = d
 	}
 	if note != nil {
+		// Clearing the note would untitle the row (#664): an edit that leaves
+		// the existing note untouched stays valid, but blanking it is rejected.
+		if strings.TrimSpace(*note) == "" {
+			return false, fail("edit_transaction note must not be blank")
+		}
 		if n := truncateBytes(*note, 300); n != newNote {
 			changed = true
 		}

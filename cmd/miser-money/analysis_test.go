@@ -74,7 +74,7 @@ func TestMoneyBreakdownRequiresSideInCategoryMode(t *testing.T) {
 func TestMoneyBreakdownUnknownPluralCategoryReturnsEmpty(t *testing.T) {
 	withTestStore(t)
 	// Seed one known-category row: withTestStore leaves the ledger empty.
-	if _, _, err := store.Insert(context.Background(), "2026-03-05", 10000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := store.Insert(context.Background(), "2026-03-05", 10000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	// All-unknown: nothing can match, so the table comes back empty — but

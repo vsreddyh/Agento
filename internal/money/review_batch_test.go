@@ -22,7 +22,7 @@ func TestEditAccountLifecycle(t *testing.T) {
 		t.Fatalf("create: %v", err)
 	}
 	// Cash comes from the testStore seed.
-	id, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "HDFC", "", "", "", "")
+	id, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "HDFC", "", "n", "", "")
 	if err != nil {
 		t.Fatalf("log: %v", err)
 	}
@@ -88,7 +88,7 @@ func TestCategoriesLifecycle(t *testing.T) {
 		t.Fatal("reserved 'other' was created")
 	}
 	// The new name validates everywhere immediately.
-	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "subscriptions", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "subscriptions", "Cash", "", "n", "", ""); err != nil {
 		t.Fatalf("log with new category: %v", err)
 	}
 	if _, err := s.CreateBudget(ctx, "subscriptions", "2026-09", 500000); err != nil {
@@ -166,7 +166,7 @@ func TestAccountFlowTransferVolumeFiltered(t *testing.T) {
 	if _, err := s.CreateAccount(ctx, "Bank", 0); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-09-01", 100000, "transfer", "other", "Cash", "Bank", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-09-01", 100000, "transfer", "other", "Cash", "Bank", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -195,16 +195,16 @@ func TestAccountFlowCategoryFilterKeepsRealBalances(t *testing.T) {
 	if _, err := s.CreateAccount(ctx, "HDFC", 50000); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-02-01", 1000, "expense", "groceries", "HDFC", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-02-01", 1000, "expense", "groceries", "HDFC", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-02-02", 2000, "expense", "rent", "HDFC", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-02-02", 2000, "expense", "rent", "HDFC", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-03-01", 500, "expense", "groceries", "HDFC", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-03-01", 500, "expense", "groceries", "HDFC", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := s.Insert(ctx, "2026-03-02", 5000, "expense", "rent", "HDFC", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-03-02", 5000, "expense", "rent", "HDFC", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	res, err := s.AccountFlow(ctx, "2026-03-01", "2026-03-31", []string{"groceries"}, nil, "closing", "desc")
@@ -299,7 +299,7 @@ func TestCompareCategoriesDescKeepsNameTiebreak(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	for _, cat := range []string{"rent", "bills"} {
-		if _, _, err := s.Insert(ctx, "2026-03-01", 10000, "expense", cat, "Cash", "", "", "", ""); err != nil {
+		if _, _, err := s.Insert(ctx, "2026-03-01", 10000, "expense", cat, "Cash", "", "n", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -320,7 +320,7 @@ func TestCompareCategoriesSharesSumTo100(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	for _, cat := range []string{"groceries", "bills", "rent"} {
-		if _, _, err := s.Insert(ctx, "2026-03-01", 10000, "expense", cat, "Cash", "", "", "", ""); err != nil {
+		if _, _, err := s.Insert(ctx, "2026-03-01", 10000, "expense", cat, "Cash", "", "n", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -359,11 +359,11 @@ func TestBucketAnomaliesSkipsZeroSpendBuckets(t *testing.T) {
 	// Sixteen days at 50000 (median 50000), one low day at 5000, rest zeros
 	// in a 30-day window.
 	for d := 1; d <= 16; d++ {
-		if _, _, err := s.Insert(ctx, "2026-03-"+two(d), 50000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+		if _, _, err := s.Insert(ctx, "2026-03-"+two(d), 50000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, _, err := s.Insert(ctx, "2026-03-17", 5000, "expense", "groceries", "Cash", "", "", "", ""); err != nil {
+	if _, _, err := s.Insert(ctx, "2026-03-17", 5000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
 		t.Fatal(err)
 	}
 	out, _, _, insufficient, err := s.BucketAnomalies(ctx, "2026-03-01", "2026-03-30", "day", nil, nil, "medium", 10000, "delta", "desc")

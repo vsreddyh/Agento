@@ -35,7 +35,7 @@ func seedAnalysisFixture(t *testing.T, s *Store) {
 	must(err)
 	log := func(date string, amount int64, typ, cat, acct, dst string) {
 		t.Helper()
-		_, _, err := s.Insert(ctx, date, amount, typ, cat, acct, dst, "", "mcp", "")
+		_, _, err := s.Insert(ctx, date, amount, typ, cat, acct, dst, "n", "mcp", "")
 		must(err)
 	}
 	// February: archived-account history. The 25000 transfer leaves HDFC, so
@@ -240,7 +240,7 @@ func TestRecurringDescKeepsNameTiebreak(t *testing.T) {
 	ctx := context.Background()
 	for _, cat := range []string{"rent", "bills"} {
 		for _, day := range []string{"2026-03-01", "2026-03-08", "2026-03-15"} {
-			if _, _, err := s.Insert(ctx, day, 10000, "expense", cat, "Cash", "", "", "", ""); err != nil {
+			if _, _, err := s.Insert(ctx, day, 10000, "expense", cat, "Cash", "", "n", "", ""); err != nil {
 				t.Fatal(err)
 			}
 		}
