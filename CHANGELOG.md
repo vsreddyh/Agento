@@ -10,14 +10,9 @@ see GitHub Releases for older notes.
 
 ## [10.0.0]
 - **Money accounts no longer have a type (#662). BREAKING.**
-  The cash/bank/card/wallet/other distinction is gone: creating or editing
-  an account asks for a name and an opening balance only, and account rows
-  show the name, balance and archived state. Transaction types
-  (expense/income/transfer) are unrelated and unchanged. Existing accounts
-  keep their history — the dead field is deleted from storage on boot
-  (EnsureSchema), so it can never be returned again. No backward
-  compatibility: an older client that sends a type-only edit gets a 422
-  instead of a save.
+  Name, balance and archived state only — the cash/bank/card/wallet/other
+  field is deleted from storage on boot, and a type-only edit is now a 422.
+  Transaction types are unchanged.
 
 ## [9.22.0]
 - **Releases now ship from a version tag, in per-ABI APKs (#659).**
