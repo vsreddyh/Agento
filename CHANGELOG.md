@@ -14,7 +14,8 @@ see GitHub Releases for older notes.
   exact-alarm grant state lives in Settings (Task reminders toggle sub and
   hint), not in every alert. A reminder whose task can't be fetched (server
   unreachable) posts nothing at all instead of a "couldn't load details"
-  alert; the point re-arms so the next attempt posts for real.
+  alert; the point re-arms for a retry (best-effort — a successful
+  refresh supersedes it with the current Due/Overdue schedule).
 - **Money: note required on every transaction write (#664). BREAKING.**
   `log_transaction` rejects a missing or blank note for all three types
   (expense, income, transfer), and `edit_transaction` rejects clearing the

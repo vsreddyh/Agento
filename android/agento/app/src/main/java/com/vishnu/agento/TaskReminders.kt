@@ -762,13 +762,14 @@ object TaskReminders {
      * Re-arm one reminder point for a retry after a fetch failure (all
      * kinds, not just the nag): the alarm already fired and was consumed,
      * and staying quiet would end a one-shot with no next attempt until
-     * some unrelated edit happened to re-derive it. The retry refetches;
-     * a recovered server posts for real, a gone/rescheduled task drops
-     * through the normal paths, and a still-dead server re-arms again.
-     * Arms outside the cap and does not touch PREF_BUDGET, like the nag —
-     * and the next successful [refresh] cancels the key if its point is
-     * past (a past point is never re-armed there), so no orphan survives
-     * recovery.
+     * some unrelated edit happened to re-derive it. Best-effort: the
+     * retry refetches, and a recovered server posts for real — unless a
+     * successful [refresh] wins the race first, which cancels this past
+     * point (only nags are carried there) and supersedes it with the
+     * current Due/Overdue schedule. Either way the user is still covered.
+     * A gone/rescheduled task drops through the normal paths, and a
+     * still-dead server re-arms again. Arms outside the cap and does not
+     * touch PREF_BUDGET, like the nag, so no orphan survives recovery.
      */
     @Synchronized
     internal fun rearmForRetry(context: Context, taskId: String, kind: ReminderKind) {
@@ -1061,7 +1062,9 @@ class TaskAlarmReceiver : BroadcastReceiver() {
         // No server, no notification: a "couldn't load details" alert is
         // worse than silence in a production shade. The point re-arms for
         // a retry (any kind — a dropped one-shot has no other next
-        // attempt), so a recovered server posts for real.
+        // attempt). Best-effort: the next successful refresh supersedes
+        // the retry with the current Due/Overdue schedule if it wins the
+        // race, so the user is covered either way.
         if (outcome?.isSuccess != true) {
             if (TaskReminders.isEnabled(appCtx)) {
                 TaskReminders.rearmForRetry(appCtx, taskId, kind)
