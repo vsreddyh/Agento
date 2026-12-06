@@ -572,16 +572,17 @@ func TestEditAccountRejectsEmptyEdits(t *testing.T) {
 }
 
 // #662: an account is a name, a balance and an archived flag — there is no
-// type any more. A legacy caller that still sends one (apps and agents did
-// before 9.23) gets it ignored: nothing is stored and nothing is echoed back,
-// so the surface cannot drift into showing a type again.
+// type any more. Neither the create echo nor the list carries one, so the
+// agent surface cannot drift into showing a type again. (A caller that still
+// sends a `type` argument is rejected by schema validation — loud, not a
+// silently ignored field, because the published schema no longer has one.)
 func TestAccountTypeIsGone(t *testing.T) {
 	withTestStore(t)
 	text, errMsg := callTool(t, "create_account", map[string]any{
-		"name": "Legacy", "type": "bank", "balance_paise": 500,
+		"name": "Legacy", "balance_paise": 500,
 	})
 	if errMsg != "" {
-		t.Fatalf("create_account with a legacy type: %s", errMsg)
+		t.Fatalf("create_account: %s", errMsg)
 	}
 	var out struct {
 		Account map[string]any `json:"account"`

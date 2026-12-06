@@ -260,7 +260,7 @@ func TestMoneyWritesRoundTrip(t *testing.T) {
 	// a bad limit — verbatim MCP text in each case.
 	for _, tc := range []struct{ name, body, want string }{
 		{"unknown category", `{"category":"nope","month":"2026-01","monthly_limit_paise":100}`, "does not exist"},
-		{"bad month", `{"category":"groceries","month":"2026-13","monthly_limit_paise":100}`, "must be YYYY-MM"},
+		{"bad month", `{"category":"groceries","month":"2026-13","monthly_limit_paise":100}`, "must be a real YYYY-MM month"},
 		{"zero limit", `{"category":"groceries","month":"2026-01","monthly_limit_paise":0}`, "must be > 0"},
 	} {
 		c, b := call(http.MethodPost, "/api/money/budgets", tc.body)
