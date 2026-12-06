@@ -49,7 +49,7 @@ func TestMoneyWritesRequireAuth(t *testing.T) {
 		{http.MethodDelete, "/api/money/transactions/abc?dry_run=maybe", ""},
 		{http.MethodPost, "/api/money/transactions/abc", ""},
 		{http.MethodGet, "/api/money/accounts", ""},
-		{http.MethodPost, "/api/money/accounts", `{"name":"Cash","type":"cash"}`},
+		{http.MethodPost, "/api/money/accounts", `{"name":"Cash"}`},
 		{http.MethodPatch, "/api/money/accounts/abc", `{"name":"x"}`},
 		{http.MethodPost, "/api/money/accounts/abc/archive", ""},
 		{http.MethodPost, "/api/money/accounts/abc/unarchive", ""},
@@ -129,21 +129,37 @@ func TestMoneyWritesRoundTrip(t *testing.T) {
 		return w.Code, out
 	}
 
-	// Accounts: create, then id is used for everything below. Blank type
-	// defaults to cash and a negative seed stores (MCP create_account rule).
+	// Accounts: create, then id is used for everything below. A negative
+	// seed stores (MCP create_account rule), and a legacy `type` from a
+	// pre-9.23 app is ignored rather than rejected (#662).
 	code, cash := call(http.MethodPost, "/api/money/accounts",
 		`{"name":"writes-test-cash"}`)
 	if code != http.StatusOK {
 		t.Fatalf("create default account: got %d (%v)", code, cash)
 	}
 	code, acct := call(http.MethodPost, "/api/money/accounts",
-		`{"name":"writes-test","type":"cash","balance_paise":-500}`)
+		`{"name":"writes-test","type":"bank","balance_paise":-500}`)
 	if code != http.StatusOK || acct["account"] == nil {
 		t.Fatalf("create account: got %d (%v)", code, acct)
 	}
 	aid, _ := acct["account"].(map[string]any)["id"].(string)
 	if aid == "" {
 		t.Fatalf("create account: no id in %v", acct)
+	}
+	if _, ok := acct["account"].(map[string]any)["type"]; ok {
+		t.Fatalf("create account echoed a type: %v", acct)
+	}
+	// A type-only edit from a legacy app is a compatibility no-op: the
+	// unchanged account comes back, not a 422 for "nothing to change".
+	code, noop := call(http.MethodPatch, "/api/money/accounts/"+aid, `{"type":"card"}`)
+	if code != http.StatusOK {
+		t.Fatalf("legacy type-only edit: got %d (%v)", code, noop)
+	}
+	if got, _ := noop["account"].(map[string]any)["name"].(string); got != "writes-test" {
+		t.Fatalf("legacy type-only edit echoed %q, want writes-test", got)
+	}
+	if _, ok := noop["account"].(map[string]any)["type"]; ok {
+		t.Fatalf("legacy type-only edit echoed a type: %v", noop)
 	}
 
 	// Log: defaults date to today, echoes the normalized row.
@@ -403,7 +419,7 @@ func TestMoneyErrorTextMatchesStore(t *testing.T) {
 		`{"amount_paise":10.5,"type":"expense","account":"Cash"}`); !strings.Contains(body, "amount_paise must be an integer") {
 		t.Errorf("fractional amount: body %s lacks shape text", body)
 	}
-	if body := money("/api/money/accounts", `{"type":"cash"}`); !strings.Contains(body, "account name is required") {
+	if body := money("/api/money/accounts", `{}`); !strings.Contains(body, "account name is required") {
 		t.Errorf("missing account name: body %s lacks store text", body)
 	}
 	if body := money("/api/money/categories", `{}`); !strings.Contains(body, "create_category name is required.") {
@@ -489,10 +505,9 @@ func TestMoneyAccountsValidateBody(t *testing.T) {
 		name, target, body string
 		method             string
 	}{
-		{"create missing name", "/api/money/accounts", `{"type":"cash"}`, http.MethodPost},
-		{"create fractional opening", "/api/money/accounts", `{"name":"Cash","type":"cash","balance_paise":1.5}`, http.MethodPost},
-		{"create non-string type", "/api/money/accounts", `{"name":"Cash","type":7}`, http.MethodPost},
-		{"create non-string name", "/api/money/accounts", `{"name":7,"type":"cash"}`, http.MethodPost},
+		{"create missing name", "/api/money/accounts", `{}`, http.MethodPost},
+		{"create fractional opening", "/api/money/accounts", `{"name":"Cash","balance_paise":1.5}`, http.MethodPost},
+		{"create non-string name", "/api/money/accounts", `{"name":7}`, http.MethodPost},
 		{"edit empty", "/api/money/accounts/abc123abc123abc123abc123", `{}`, http.MethodPatch},
 		{"edit fractional opening", "/api/money/accounts/abc123abc123abc123abc123", `{"opening_balance_paise":2.5}`, http.MethodPatch},
 		{"edit non-string name", "/api/money/accounts/abc123abc123abc123abc123", `{"new_name":7}`, http.MethodPatch},

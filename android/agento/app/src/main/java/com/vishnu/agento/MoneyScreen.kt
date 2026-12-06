@@ -168,11 +168,11 @@ internal fun MoneyScreen(
 
     LaunchedEffect(Unit) { load() }
 
-    fun createAcct(name: String, type: String, openingPaise: Long, onDone: () -> Unit = {}) {
+    fun createAcct(name: String, openingPaise: Long, onDone: () -> Unit = {}) {
         if (acctSaving) return
         acctSaving = true
         scope.launch {
-            MoneyApi(context).createAccount(name, type, openingPaise).fold(
+            MoneyApi(context).createAccount(name, openingPaise).fold(
                 onSuccess = {
                     toasts.toast("Account created.", ToastKind.Success)
                     load(silent = true)
@@ -184,15 +184,15 @@ internal fun MoneyScreen(
         }
     }
 
-    fun editAcct(id: String, newName: String?, type: String?, openingPaise: Long?, onDone: () -> Unit = {}) {
+    fun editAcct(id: String, newName: String?, openingPaise: Long?, onDone: () -> Unit = {}) {
         if (acctSaving) return
-        if (newName == null && type == null && openingPaise == null) {
+        if (newName == null && openingPaise == null) {
             toasts.toast("Already up to date — no changes to save.", ToastKind.Info)
             return
         }
         acctSaving = true
         scope.launch {
-            MoneyApi(context).editAccount(id, newName, type, openingPaise).fold(
+            MoneyApi(context).editAccount(id, newName, openingPaise).fold(
                 onSuccess = {
                     toasts.toast("Account saved.", ToastKind.Success)
                     load(silent = true)
@@ -420,16 +420,9 @@ internal fun MoneyScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val sub = buildString {
-                                    if (account.type.isNotEmpty()) append(account.type)
-                                    if (account.archived) {
-                                        if (isNotEmpty()) append(" · ")
-                                        append("archived")
-                                    }
-                                }
-                                if (sub.isNotEmpty()) {
+                                if (account.archived) {
                                     MiuixText(
-                                        sub,
+                                        "archived",
                                         style = MiuixTheme.textStyles.footnote2,
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     )
@@ -1151,8 +1144,6 @@ private fun MoneyTransactionDialog(
     }
 }
 
-private val MONEY_ACCOUNT_TYPES = listOf("cash", "bank", "card", "wallet", "other")
-
 /** Parses an opening-balance rupees field into paise. Blank means zero
  * (a fresh account starts flat); otherwise a signed decimal with at most
  * 2 places inside int64 range. Null means invalid. */
@@ -1173,7 +1164,8 @@ internal fun parseOpeningToPaise(raw: String): Long? {
 }
 
 /**
- * Manage-accounts sheet: create, rename/retype/reseed, archive/unarchive.
+ * Manage-accounts sheet: create, rename/reseed, archive/unarchive. Accounts
+ * carry no type (#662) — name, balance and archived state only.
  * Archive is reversible so it applies immediately with a toast; creates
  * and edits validate inline (non-blank name, parseable opening). Must
  * compose inside a Miuix scaffold like the transaction dialog.
@@ -1182,21 +1174,19 @@ internal fun parseOpeningToPaise(raw: String): Long? {
 private fun MoneyAccountsDialog(
     accounts: List<MoneyAccount>,
     onDismiss: () -> Unit,
-    onCreate: (name: String, type: String, openingPaise: Long, onDone: () -> Unit) -> Unit,
-    onEdit: (id: String, newName: String?, type: String?, openingPaise: Long?, onDone: () -> Unit) -> Unit,
+    onCreate: (name: String, openingPaise: Long, onDone: () -> Unit) -> Unit,
+    onEdit: (id: String, newName: String?, openingPaise: Long?, onDone: () -> Unit) -> Unit,
     onToggleArchive: (MoneyAccount) -> Unit,
     saving: Boolean,
 ) {
     var formOpen by remember { mutableStateOf(false) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var name by remember { mutableStateOf("") }
-    var type by remember { mutableStateOf("cash") }
     var openingText by remember { mutableStateOf("") }
 
     fun openCreate() {
         editingId = null
         name = ""
-        type = "cash"
         openingText = ""
         formOpen = true
     }
@@ -1204,7 +1194,6 @@ private fun MoneyAccountsDialog(
     fun openEdit(a: MoneyAccount) {
         editingId = a.id
         name = a.name
-        type = a.type.ifBlank { "cash" }
         openingText = ""
         formOpen = true
     }
@@ -1248,16 +1237,9 @@ private fun MoneyAccountsDialog(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                val sub = buildString {
-                                    if (a.type.isNotEmpty()) append(a.type)
-                                    if (a.archived) {
-                                        if (isNotEmpty()) append(" · ")
-                                        append("archived")
-                                    }
-                                }
-                                if (sub.isNotEmpty()) {
+                                if (a.archived) {
                                     MiuixText(
-                                        sub,
+                                        "archived",
                                         style = MiuixTheme.textStyles.footnote2,
                                         color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
                                     )
@@ -1290,12 +1272,6 @@ private fun MoneyAccountsDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                PrefsSpinner(
-                    title = "Type",
-                    value = type,
-                    options = MONEY_ACCOUNT_TYPES.map { it to it },
-                    onPick = { type = it },
-                )
                 OutlinedTextField(
                     value = openingText,
                     onValueChange = { openingText = it },
@@ -1322,16 +1298,15 @@ private fun MoneyAccountsDialog(
                             val close = { formOpen = false }
                             val id = editingId
                             if (id == null) {
-                                onCreate(name.trim(), type, openingPaise ?: 0L, close)
+                                onCreate(name.trim(), openingPaise ?: 0L, close)
                             } else {
                                 val orig = editing
                                 val newName = name.trim().takeIf { it != orig?.name }
-                                val newType = type.takeIf { it != (orig?.type?.ifBlank { "cash" }) }
                                 // Blank opening keeps the stored seed; a
                                 // typed value (including explicit zero)
                                 // reseeds.
                                 val newOpening = if (openingText.isBlank()) null else openingPaise
-                                onEdit(id, newName, newType, newOpening, close)
+                                onEdit(id, newName, newOpening, close)
                             }
                         },
                         enabled = valid,

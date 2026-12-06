@@ -44,7 +44,7 @@ func testStore(t *testing.T) *Store {
 	if err := s.EnsureSchema(ctx); err != nil {
 		t.Fatalf("EnsureSchema: %v", err)
 	}
-	if _, err := s.CreateAccount(ctx, "Cash", "cash", 0); err != nil {
+	if _, err := s.CreateAccount(ctx, "Cash", 0); err != nil {
 		t.Fatalf("seed Cash: %v", err)
 	}
 	t.Cleanup(func() {
@@ -120,7 +120,7 @@ func TestTodayISTMatchesUTCPlus530(t *testing.T) {
 func TestAccountsCRUD(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	created, err := s.CreateAccount(ctx, "HDFC", "bank", 100000)
+	created, err := s.CreateAccount(ctx, "HDFC", 100000)
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
@@ -143,11 +143,8 @@ func TestAccountsCRUD(t *testing.T) {
 	if !names["Cash"] || !names["HDFC"] {
 		t.Fatalf("got %v", names)
 	}
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 0); err == nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 0); err == nil {
 		t.Fatal("expected duplicate error")
-	}
-	if _, err := s.CreateAccount(ctx, "X", "spaceship", 0); err == nil {
-		t.Fatal("expected bad type error")
 	}
 	if _, ok, _ := s.ArchiveAccount(ctx, "HDFC"); !ok {
 		t.Fatal("archive failed")
@@ -173,7 +170,7 @@ func TestAccountsCRUD(t *testing.T) {
 func TestInsertBalances(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 100000); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Insert(ctx, "2026-09-01", 30000, "expense", "groceries", "HDFC", "", "", "", ""); err != nil {
@@ -191,7 +188,7 @@ func TestInsertBalances(t *testing.T) {
 func TestTransferBalances(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 100000); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "", "", ""); err != nil {
@@ -209,7 +206,7 @@ func TestTransferBalances(t *testing.T) {
 func TestTransferToPaddedIdHex(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 100000); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.ListAccounts(ctx, false)
@@ -236,7 +233,7 @@ func TestTransferToPaddedIdHex(t *testing.T) {
 func TestTransferValidation(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 100000); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
 		t.Fatal(err)
 	}
 	bad := []struct {
@@ -283,7 +280,7 @@ func TestBlankAccountRequiresSetup(t *testing.T) {
 	} else if es := err.Error(); len(es) < 10 || !containsStr(es, "no accounts found") {
 		t.Fatalf("got %v", err)
 	}
-	if _, err := s.CreateAccount(ctx, "Cash", "cash", 0); err != nil {
+	if _, err := s.CreateAccount(ctx, "Cash", 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "other", "", "", "", "", ""); err == nil {
@@ -300,7 +297,7 @@ func TestBlankAccountRequiresSetup(t *testing.T) {
 func TestDeleteInvertsBalances(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 100000); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "", "", ""); err != nil {
@@ -340,10 +337,10 @@ func TestEditTransactionAmountAdjustsBalance(t *testing.T) {
 func TestEditTransactionMovesTransferLegs(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 100000); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateAccount(ctx, "Savings", "bank", 0); err != nil {
+	if _, err := s.CreateAccount(ctx, "Savings", 0); err != nil {
 		t.Fatal(err)
 	}
 	tid, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "", "", "")
@@ -422,7 +419,7 @@ func TestEditTransactionKeepsArchivedLegWhenUnmoved(t *testing.T) {
 	if b := balances(t, s); b["Cash"] != -10000 {
 		t.Fatalf("got %v — editing around an archived leg moved the balance", b)
 	}
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 0); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.ArchiveAccount(ctx, "HDFC"); err != nil {
@@ -442,10 +439,10 @@ func TestEditTransactionKeepsArchivedLegWhenUnmoved(t *testing.T) {
 func TestEditTransactionConvertAwayFromTransfer(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 100000); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.CreateAccount(ctx, "Savings", "bank", 0); err != nil {
+	if _, err := s.CreateAccount(ctx, "Savings", 0); err != nil {
 		t.Fatal(err)
 	}
 	tid, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Savings", "", "", "")
@@ -491,7 +488,7 @@ func TestEditTransactionConvertAwayFromTransfer(t *testing.T) {
 func TestConcurrentInserts(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 0); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 0); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 20)
@@ -518,7 +515,7 @@ func TestConcurrentInserts(t *testing.T) {
 func TestRowsNeverExpire(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 100000); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
 		t.Fatal(err)
 	}
 	old, _, err := s.Insert(ctx, "2020-01-01", 10000, "expense", "other", "HDFC", "", "", "", "")
@@ -842,10 +839,10 @@ func TestCreateAccountStoresExactPaiseInteger(t *testing.T) {
 	ctx := context.Background()
 	// Paise are integers end to end: odd values store exactly, and negative
 	// seeds (overdraft openings) stay allowed like before.
-	if _, err := s.CreateAccount(ctx, "Dust", "cash", 1055); err != nil {
+	if _, err := s.CreateAccount(ctx, "Dust", 1055); err != nil {
 		t.Fatalf("1055-paise seed rejected: %v", err)
 	}
-	if _, err := s.CreateAccount(ctx, "Over", "cash", -500); err != nil {
+	if _, err := s.CreateAccount(ctx, "Over", -500); err != nil {
 		t.Fatalf("negative seed rejected: %v", err)
 	}
 	rows, err := s.ListAccounts(ctx, false)
@@ -865,7 +862,7 @@ func TestCreateAccountStoresExactPaiseInteger(t *testing.T) {
 func TestQueryNamesItsAccounts(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 0); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "", "", ""); err != nil {
@@ -1015,22 +1012,62 @@ func TestInsertRejectsNonCalendarDate(t *testing.T) {
 	}
 }
 
-// Account types normalize like transaction types: `Bank` stores `bank`
-// instead of rejecting what `log_transaction type="Bank"` accepts.
-func TestCreateAccountNormalizesTypeLikeTransactions(t *testing.T) {
+// #662: accounts have no type. New rows never carry one, and a legacy row
+// that still has one must not leak it back onto any read surface — otherwise
+// the field would reappear in the app and the MCP tool output years after the
+// decision to remove it.
+func TestAccountTypeIsNeverStoredOrReturned(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "Padded", " Bank ", 0); err != nil {
-		t.Fatalf("padded/cased type rejected: %v", err)
-	}
-	rows, err := s.ListAccounts(ctx, false)
+	created, err := s.CreateAccount(ctx, "Fresh", 0)
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, ok := created["type"]; ok {
+		t.Fatalf("create echo carries a type: %v", created["type"])
+	}
+	// A row written before #662, still holding the old field.
+	if _, err := s.accts.InsertOne(ctx, bson.M{"name": "Legacy", "type": "bank",
+		"openingBalance": int64(1000), "archived": false,
+		"createdAt": primitive.NewDateTimeFromTime(time.Now().UTC())}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.ListAccounts(ctx, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := false
 	for _, a := range rows {
-		if a["name"] == "Padded" && a["type"] != "bank" {
-			t.Fatalf("stored type %q, want bank", a["type"])
+		if _, ok := a["type"]; ok {
+			t.Fatalf("list row %v carries a type", a["name"])
 		}
+		if a["name"] == "Legacy" {
+			seen = true
+			if inum(t, a["balance_paise"]) != 1000 {
+				t.Fatalf("legacy balance = %v, want 1000", a["balance_paise"])
+			}
+		}
+	}
+	if !seen {
+		t.Fatal("legacy row missing from list_accounts")
+	}
+	// Balances and a by-name read strip it too: the field is gone from every
+	// surface, not just the one the app lists accounts from.
+	bal, err := s.Balances(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, a := range bal["accounts"].([]bson.M) {
+		if _, ok := a["type"]; ok {
+			t.Fatalf("balances row %v carries a type", a["name"])
+		}
+	}
+	one, err := s.GetAccount(ctx, "Legacy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := one["type"]; ok {
+		t.Fatalf("get_account carries a type: %v", one["type"])
 	}
 }
 
@@ -1040,7 +1077,7 @@ func TestCreateAccountNormalizesTypeLikeTransactions(t *testing.T) {
 func TestAccountFilterMatchesEitherSideOfTransfer(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 0); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Cash", "", "", ""); err != nil {
@@ -1360,7 +1397,7 @@ func TestHexShapedAccountNameResolvesByName(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	hexName := "5f1d7f3a2b3c4d5e6f7a8b9c"
-	if _, err := s.CreateAccount(ctx, hexName, "cash", 0); err != nil {
+	if _, err := s.CreateAccount(ctx, hexName, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Insert(ctx, "2026-09-01", 1000, "expense", "other", hexName, "", "", "", ""); err != nil {
@@ -1377,7 +1414,7 @@ func TestHexShapedAccountNameResolvesByName(t *testing.T) {
 func TestArchiveAcceptsIdHexLikeOtherPaths(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 0); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 0); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := s.ListAccounts(ctx, false)

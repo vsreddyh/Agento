@@ -57,7 +57,7 @@ func withTestStore(t *testing.T) {
 	store = s
 	// Every handler test assumes a Cash account exists, like the internal
 	// package's testStore seed.
-	if _, err := s.CreateAccount(ctx, "Cash", "cash", 0); err != nil {
+	if _, err := s.CreateAccount(ctx, "Cash", 0); err != nil {
 		t.Fatalf("seed Cash: %v", err)
 	}
 	t.Cleanup(func() {
@@ -568,6 +568,39 @@ func TestEditAccountRejectsEmptyEdits(t *testing.T) {
 	}
 	if !strings.Contains(errMsg, "at least one") {
 		t.Errorf("error %q does not state the one-field rule", errMsg)
+	}
+}
+
+// #662: an account is a name, a balance and an archived flag — there is no
+// type any more. A legacy caller that still sends one (apps and agents did
+// before 9.23) gets it ignored: nothing is stored and nothing is echoed back,
+// so the surface cannot drift into showing a type again.
+func TestAccountTypeIsGone(t *testing.T) {
+	withTestStore(t)
+	text, errMsg := callTool(t, "create_account", map[string]any{
+		"name": "Legacy", "type": "bank", "balance_paise": 500,
+	})
+	if errMsg != "" {
+		t.Fatalf("create_account with a legacy type: %s", errMsg)
+	}
+	var out struct {
+		Account map[string]any `json:"account"`
+	}
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("unmarshalling create_account: %v (raw %s)", err, text)
+	}
+	if _, present := out.Account["type"]; present {
+		t.Fatalf("create_account echoed a type: %v", out.Account)
+	}
+	if out.Account["name"] != "Legacy" {
+		t.Fatalf("created account = %v", out.Account)
+	}
+	rows, errMsg := callTool(t, "list_accounts", map[string]any{})
+	if errMsg != "" {
+		t.Fatalf("list_accounts: %s", errMsg)
+	}
+	if strings.Contains(rows, `"type"`) {
+		t.Fatalf("list_accounts still carries an account type: %s", rows)
 	}
 }
 

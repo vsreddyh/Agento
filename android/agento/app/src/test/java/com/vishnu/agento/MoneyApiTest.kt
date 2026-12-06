@@ -21,15 +21,22 @@ class MoneyApiTest {
     fun `parseMoneyAccount reads full record`() {
         val a = parseMoneyAccount(
             JSONObject(
-                """{"id":"abc","name":"Cash","type":"cash",""" +
-                    """"archived":false,"balance_paise":12345}""",
+                """{"id":"abc","name":"Cash","archived":false,""" +
+                    """"balance_paise":12345}""",
             ),
         )!!
         assertEquals("abc", a.id)
         assertEquals("Cash", a.name)
-        assertEquals("cash", a.type)
         assertEquals(false, a.archived)
         assertEquals(12345L, a.balancePaise)
+    }
+
+    @Test
+    fun `parseMoneyAccount ignores a legacy type`() {
+        // Accounts carry no type since #662; an old server still sends one and
+        // it must not reappear anywhere in the model.
+        val a = parseMoneyAccount(JSONObject("""{"id":"abc","name":"Cash","type":"bank"}"""))!!
+        assertEquals("Cash", a.name)
     }
 
     @Test

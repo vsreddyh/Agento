@@ -36,9 +36,8 @@ const (
 )
 
 var (
-	dateRE       = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
-	accountTypes = []string{"cash", "bank", "card", "wallet", "other"}
-	txTypes      = []string{"income", "expense", "transfer"}
+	dateRE  = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}$`)
+	txTypes = []string{"income", "expense", "transfer"}
 	// TxSortFields is the query_transactions sort_by set: the two fields a
 	// ledger read orders by. The direction is the separate `sort` enum, so
 	// neither argument carries two meanings.
@@ -162,28 +161,39 @@ func FromEnv() (*Store, error) {
 	return New(uri, db)
 }
 
+// accountView turns a stored account doc into the surface row: hex `_id`, the
+// derived `balance_paise` (opening seed + signed legs), and no storage-only
+// field. `type` is stripped as well — accounts have carried no type since
+// #662, but rows written before that still hold one and a legacy field must
+// not reappear on the tool surface. Mutates and returns the balance.
+func accountView(r bson.M, legs map[string]int64) int64 {
+	id := idHex(r["_id"])
+	r["_id"] = oidHex(r["_id"])
+	bal := paiseOf(r["openingBalance"]) + legs[id]
+	r["balance_paise"] = bal
+	delete(r, "openingBalance")
+	delete(r, "type")
+	return bal
+}
+
 // CreateAccount with unique name (index-backed); archived defaults false.
 //
-// The name is trimmed and the type is lowercased+trimmed like transaction
-// types, so `create type="Bank"` stores `bank` instead of rejecting what
-// `log_transaction type="Bank"` accepts.
+// An account is a name, a balance and an archived flag — nothing else. There
+// is no type (#662): the old cash|bank|card|wallet|other distinction is gone
+// from the model, so nothing validates or stores one.
 //
 // The opening balance is stored once, as an immutable-by-writes int64-paise
 // seed (`openingBalance`): it is added to the derived leg sums on every read,
 // and logged rows never touch it — only edit_account changes it, by delta,
 // with no transaction row. The tool surface speaks paise (int64), matching
 // storage exactly — no float crosses the MCP boundary.
-func (s *Store) CreateAccount(ctx context.Context, name, typ string, balancePaise int64) (bson.M, error) {
+func (s *Store) CreateAccount(ctx context.Context, name string, balancePaise int64) (bson.M, error) {
 	name = strings.TrimSpace(name)
 	if name == "" {
 		return nil, fail("account name is required")
 	}
-	typ = strings.ToLower(strings.TrimSpace(typ))
-	if !contains(accountTypes, typ) {
-		return nil, fail("account type must be one of %v", accountTypes)
-	}
 	openingPaise := balancePaise
-	doc := bson.M{"name": name, "type": typ, "openingBalance": openingPaise,
+	doc := bson.M{"name": name, "openingBalance": openingPaise,
 		"archived": false, "createdAt": primitive.NewDateTimeFromTime(time.Now().UTC())}
 	res, err := s.accts.InsertOne(ctx, doc)
 	if err != nil {
@@ -197,8 +207,7 @@ func (s *Store) CreateAccount(ctx context.Context, name, typ string, balancePais
 	// get_balances uses — not the storage field. A new account has no legs,
 	// so the total is exactly the seed, but callers should never see
 	// `openingBalance`.
-	delete(doc, "openingBalance")
-	doc["balance_paise"] = openingPaise
+	accountView(doc, nil)
 	return doc, nil
 }
 
@@ -252,13 +261,10 @@ func (s *Store) ListAccounts(ctx context.Context, includeArchived bool) ([]bson.
 		return nil, err
 	}
 	for _, r := range rows {
-		id := idHex(r["_id"])
-		r["_id"] = oidHex(r["_id"])
 		// Opening seed plus signed legs; a missing seed (pre-derivation row
 		// that skipped migration, which should not exist) reads as 0.
 		// The storage field never leaves the store — see create, same rule.
-		r["balance_paise"] = paiseOf(r["openingBalance"]) + legs[id]
-		delete(r, "openingBalance")
+		accountView(r, legs)
 	}
 	return rows, nil
 }
@@ -323,16 +329,16 @@ func (s *Store) UnarchiveAccount(ctx context.Context, name string) (string, bool
 	return strings.TrimSpace(name), true, nil
 }
 
-// EditAccount renames an account, changes its type, and/or corrects its
-// opening-balance seed — the three things archiving cannot fix.
-// Name, type and seed are the only mutable account fields; at least one must
-// be set. A rename keeps every transaction row (rows reference the account
-// id, never the name); a colliding name is rejected. A seed correction moves
-// the derived balance by exactly the delta and writes no transaction row —
-// unlike a fudged adjustment entry, it leaves income/expense untouched. The
-// type is normalized like CreateAccount. Works on archived accounts too:
-// fixing a typo'd archived account must not require unarchiving it first.
-func (s *Store) EditAccount(ctx context.Context, idOrName string, newName *string, newType *string, openingPaise *int64) (bson.M, error) {
+// EditAccount renames an account and/or corrects its opening-balance seed —
+// the things archiving cannot fix. An account has no type to change (#662).
+// Name and seed are the only mutable account fields; at least one must be
+// set. A rename keeps every transaction row (rows reference the account id,
+// never the name); a colliding name is rejected. A seed correction moves the
+// derived balance by exactly the delta and writes no transaction row —
+// unlike a fudged adjustment entry, it leaves income/expense untouched. Works
+// on archived accounts too: fixing a typo'd archived account must not require
+// unarchiving it first.
+func (s *Store) EditAccount(ctx context.Context, idOrName string, newName *string, openingPaise *int64) (bson.M, error) {
 	acct, err := s.findAccount(ctx, idOrName)
 	if err != nil {
 		return nil, err
@@ -357,22 +363,13 @@ func (s *Store) EditAccount(ctx context.Context, idOrName string, newName *strin
 			set["name"] = n
 		}
 	}
-	if newType != nil {
-		t := strings.ToLower(strings.TrimSpace(*newType))
-		if !contains(accountTypes, t) {
-			return nil, fail("account type must be one of %v", accountTypes)
-		}
-		if t != fmt.Sprint(acct["type"]) {
-			set["type"] = t
-		}
-	}
 	if openingPaise != nil {
 		if *openingPaise != paiseOf(acct["openingBalance"]) {
 			set["openingBalance"] = *openingPaise
 		}
 	}
 	if len(set) == 0 {
-		return nil, fail("edit_account changes nothing — provide a different name, type or opening balance")
+		return nil, fail("edit_account changes nothing — provide a different name or opening balance")
 	}
 	if _, err := s.accts.UpdateOne(ctx, bson.M{"_id": oid}, bson.M{"$set": set}); err != nil {
 		if mongoDrv.IsDuplicateKeyError(err) {
@@ -388,11 +385,25 @@ func (s *Store) EditAccount(ctx context.Context, idOrName string, newName *strin
 	if err != nil {
 		return nil, err
 	}
-	id := idHex(stored["_id"])
-	stored["_id"] = oidHex(stored["_id"])
-	stored["balance_paise"] = paiseOf(stored["openingBalance"]) + legs[id]
-	delete(stored, "openingBalance")
+	accountView(stored, legs)
 	return stored, nil
+}
+
+// GetAccount returns one account in the same shape as ListAccounts, by name or
+// id hex. The HTTP edit path uses it for a legacy type-only request (#662):
+// pre-9.23 clients still send `type` alone, and that must read as "nothing to
+// change" with the stored row echoed back, not as a 422.
+func (s *Store) GetAccount(ctx context.Context, idOrName string) (bson.M, error) {
+	acct, err := s.findAccount(ctx, idOrName)
+	if err != nil {
+		return nil, err
+	}
+	legs, err := s.derivedLegs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	accountView(acct, legs)
+	return acct, nil
 }
 
 func (s *Store) resolve(ctx context.Context, nameOrID string, forWrite bool) (bson.M, error) {
@@ -445,11 +456,7 @@ func (s *Store) Balances(ctx context.Context) (bson.M, error) {
 	}
 	var totalPaise int64
 	for _, r := range rows {
-		id := idHex(r["_id"])
-		r["_id"] = oidHex(r["_id"])
-		balPaise := paiseOf(r["openingBalance"]) + legs[id]
-		r["balance_paise"] = balPaise
-		delete(r, "openingBalance")
+		balPaise := accountView(r, legs)
 		if arch, _ := r["archived"].(bool); !arch {
 			totalPaise += balPaise
 		}

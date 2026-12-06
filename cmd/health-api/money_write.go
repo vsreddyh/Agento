@@ -562,10 +562,10 @@ func moneyListAccounts(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, bson.M{"ok": true, "accounts": rows})
 }
 
-// moneyCreateAccount opens one account. Type is one of cash|bank|card|
-// wallet|other (case-insensitive; blank defaults to cash like
-// create_account). The opening seed is an integer that may be negative
-// (e.g. an overdrawn starting point); fractions are rejected.
+// moneyCreateAccount opens one account. An account is a name, a balance and
+// an archived flag — there is no type (#662), and a legacy client that still
+// sends one gets it ignored. The opening seed is an integer that may be
+// negative (e.g. an overdrawn starting point); fractions are rejected.
 func moneyCreateAccount(w http.ResponseWriter, r *http.Request) {
 	if code, detail := authorize(r); code != 0 {
 		writeJSON(w, code, bson.M{"detail": detail})
@@ -584,18 +584,10 @@ func moneyCreateAccount(w http.ResponseWriter, r *http.Request) {
 		writeMoneyErr(w, &money.StoreError{Msg: "account name is required"})
 		return
 	}
-	typRaw, ok := moneyStr(w, fields, "type")
-	if !ok {
-		return
-	}
 	opening, _, err := moneyPaiseField(fields, "balance_paise")
 	if err != nil {
 		writeMoneyErr(w, err)
 		return
-	}
-	typ := typRaw
-	if strings.TrimSpace(typ) == "" {
-		typ = "cash"
 	}
 	store, ok := moneyStore(w)
 	if !ok {
@@ -603,7 +595,7 @@ func moneyCreateAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	acct, err := store.CreateAccount(ctx, name, typ, opening)
+	acct, err := store.CreateAccount(ctx, name, opening)
 	if err != nil {
 		writeMoneyErr(w, err)
 		return
@@ -611,9 +603,11 @@ func moneyCreateAccount(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, bson.M{"ok": true, "account": moneyRowID(acct)})
 }
 
-// moneyEditAccount renames, retypes and/or reseeds one account by id or
-// name. At least one of new_name/type/opening_balance_paise must be
-// supplied (the MCP edit_account rule).
+// moneyEditAccount renames and/or reseeds one account by id or name. At least
+// one of new_name/opening_balance_paise must be supplied (the MCP edit_account
+// rule). `type` is gone (#662): a pre-9.23 app still sends it, so a type-only
+// edit is a compatibility no-op — the unchanged account comes back rather than
+// a 422 for "nothing to change".
 func moneyEditAccount(w http.ResponseWriter, r *http.Request) {
 	if code, detail := authorize(r); code != 0 {
 		writeJSON(w, code, bson.M{"detail": detail})
@@ -634,18 +628,12 @@ func moneyEditAccount(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	var name, typ *string
+	var name *string
 	if v, present, err := moneyStrPtr(fields, "new_name"); err != nil {
 		writeMoneyErr(w, err)
 		return
 	} else if present && strings.TrimSpace(*v) != "" {
 		name = v
-	}
-	if v, present, err := moneyStrPtr(fields, "type"); err != nil {
-		writeMoneyErr(w, err)
-		return
-	} else if present && strings.TrimSpace(*v) != "" {
-		typ = v
 	}
 	var opening *int64
 	if o, present, err := moneyPaiseField(fields, "opening_balance_paise"); err != nil {
@@ -654,9 +642,28 @@ func moneyEditAccount(w http.ResponseWriter, r *http.Request) {
 	} else if present {
 		opening = &o
 	}
-	if name == nil && typ == nil && opening == nil {
-		// Same sentence as the MCP verb.
-		writeMoneyErr(w, &money.StoreError{Msg: "provide at least one of new_name, type, opening_balance_paise."})
+	if name == nil && opening == nil {
+		// A legacy type-only edit is a no-op, not an error: the account has
+		// nothing left to change, and the old app's save button must still
+		// succeed. Anything else is a genuinely empty edit — rejected before
+		// any store touch, like every other pure validation.
+		if _, legacyType := fields["type"]; !legacyType {
+			// Same sentence as the MCP verb.
+			writeMoneyErr(w, &money.StoreError{Msg: "provide at least one of new_name or opening_balance_paise."})
+			return
+		}
+		store, ok := moneyStore(w)
+		if !ok {
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		acct, err := store.GetAccount(ctx, id)
+		if err != nil {
+			writeMoneyErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, bson.M{"ok": true, "account": moneyRowID(acct)})
 		return
 	}
 	store, ok := moneyStore(w)
@@ -665,7 +672,7 @@ func moneyEditAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	acct, err := store.EditAccount(ctx, id, name, typ, opening)
+	acct, err := store.EditAccount(ctx, id, name, opening)
 	if err != nil {
 		writeMoneyErr(w, err)
 		return
