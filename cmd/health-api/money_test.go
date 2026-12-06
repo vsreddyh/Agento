@@ -129,7 +129,7 @@ func TestMoneyTransactionsDescPagesFromNewest(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 	ctx := context.Background()
-	if _, err := ms.CreateAccount(ctx, "Cash", "cash", 0); err != nil {
+	if _, err := ms.CreateAccount(ctx, "Cash", 0); err != nil {
 		t.Fatal(err)
 	}
 	for d := 1; d <= 5; d++ {

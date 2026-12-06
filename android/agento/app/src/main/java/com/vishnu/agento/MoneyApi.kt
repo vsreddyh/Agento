@@ -12,12 +12,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /** One money account with its derived balance in paise (int64 — never a
- * float on the wire; formatting to rupees happens only for display). */
+ * float on the wire; formatting to rupees happens only for display). An
+ * account is a name, a balance and an archived flag — no type (#662). */
 @Immutable
 data class MoneyAccount(
     val id: String,
     val name: String,
-    val type: String = "",
     val archived: Boolean = false,
     val balancePaise: Long = 0L,
 )
@@ -42,7 +42,6 @@ internal fun parseMoneyAccount(o: JSONObject): MoneyAccount? {
     return MoneyAccount(
         id = id,
         name = optJsonStr(o, "name"),
-        type = optJsonStr(o, "type"),
         archived = o.optBoolean("archived", false),
         balancePaise = o.optLong("balance_paise", 0L),
     )
@@ -464,17 +463,15 @@ class MoneyApi(context: Context) {
         call("/api/money/categories").mapCatching { parseMoneyCategories(it) }
     }
 
-    /** Creates one account. Type is cash|bank|card|wallet|other (blank
-     * defaults server-side); opening seed is int64 paise and may be
-     * negative. Returns the new row id. */
+    /** Creates one account (no type — an account is a name, a balance and an
+     * archived flag); opening seed is int64 paise and may be negative.
+     * Returns the new row id. */
     suspend fun createAccount(
         name: String,
-        type: String,
         openingPaise: Long = 0L,
     ): Result<String> = withContext(Dispatchers.IO) {
         val body = JSONObject()
             .put("name", name)
-            .put("type", type)
             .put("balance_paise", openingPaise)
         callJson("POST", "/api/money/accounts", body).mapCatching { text ->
             val root = runCatching { JSONObject(text) }.getOrNull()
@@ -485,17 +482,15 @@ class MoneyApi(context: Context) {
         }
     }
 
-    /** Renames/retypes/reseeds one account by id. Null fields are left
+    /** Renames and/or reseeds one account by id. Null fields are left
      * alone; at least one must be non-null or the server 422s. */
     suspend fun editAccount(
         id: String,
         newName: String? = null,
-        type: String? = null,
         openingPaise: Long? = null,
     ): Result<Unit> = withContext(Dispatchers.IO) {
         val body = JSONObject()
         if (newName != null) body.put("new_name", newName)
-        if (type != null) body.put("type", type)
         if (openingPaise != null) body.put("opening_balance_paise", openingPaise)
         callJson("PATCH", "/api/money/accounts/${encode(id)}", body).map { }
     }

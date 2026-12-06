@@ -16,9 +16,6 @@ type editAccountInput struct {
 	Name string `json:"name"`
 	// New name (trimmed, must be unique). Absent means no rename.
 	NewName string `json:"new_name,omitempty"`
-	// New type (cash|bank|card|wallet|other, case-insensitive). Absent means
-	// no retype.
-	Type string `json:"type,omitempty"`
 	// Corrected opening balance in paise (int64, may be negative like the
 	// create seed). Absent means the seed is untouched. The derived balance
 	// moves by exactly the delta and no transaction row is written.
@@ -55,25 +52,21 @@ type deleteCategoryInput struct {
 
 func registerAccountLifecycleTools(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "edit_account",
-		Description: "Fix an account without faking a transaction: rename (name stays unique, rows follow by id so nothing relinks), retype (cash|bank|card|wallet|other, case-insensitive), and/or correct the opening-balance seed (int64 paise, may be negative; the derived balance moves by exactly the delta and no transaction row is written). `name` accepts a name or id hex (trimmed). At least one of new_name/type/opening_balance_paise must differ from the stored row or the call is rejected. Works on archived accounts too."},
+		Description: "Fix an account without faking a transaction: rename (name stays unique, rows follow by id so nothing relinks) and/or correct the opening-balance seed (int64 paise, may be negative; the derived balance moves by exactly the delta and no transaction row is written). Accounts have no type — name, balance and archived state only (#662) — and the schema accepts no `type` argument. `name` accepts a name or id hex (trimmed). At least one of new_name/opening_balance_paise must differ from the stored row or the call is rejected. Works on archived accounts too."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in editAccountInput) (*mcp.CallToolResult, map[string]any, error) {
 			in.Name = strings.TrimSpace(in.Name)
 			if in.Name == "" {
 				return failMsg("edit_account name is required.")
 			}
-			var name, typ *string
+			var name *string
 			if strings.TrimSpace(in.NewName) != "" {
 				n := strings.TrimSpace(in.NewName)
 				name = &n
 			}
-			if strings.TrimSpace(in.Type) != "" {
-				t := in.Type
-				typ = &t
+			if name == nil && in.OpeningBalancePaise == nil {
+				return failMsg("provide at least one of new_name or opening_balance_paise.")
 			}
-			if name == nil && typ == nil && in.OpeningBalancePaise == nil {
-				return failMsg("provide at least one of new_name, type, opening_balance_paise.")
-			}
-			acct, err := store.EditAccount(ctx, in.Name, name, typ, in.OpeningBalancePaise)
+			acct, err := store.EditAccount(ctx, in.Name, name, in.OpeningBalancePaise)
 			if err != nil {
 				return fail(err)
 			}

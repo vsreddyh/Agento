@@ -24,14 +24,14 @@ func seedAnalysisFixture(t *testing.T, s *Store) {
 	// testStore already seeds Cash at 0: correct the seed instead of
 	// re-creating it (also exercises EditAccount on the shared fixture).
 	cashSeed := int64(100000)
-	if _, err := s.EditAccount(ctx, "Cash", nil, nil, &cashSeed); err != nil {
+	if _, err := s.EditAccount(ctx, "Cash", nil, &cashSeed); err != nil {
 		t.Fatalf("seed Cash opening: %v", err)
 	}
-	_, err := s.CreateAccount(ctx, "HDFC Checking", "bank", 5000000)
+	_, err := s.CreateAccount(ctx, "HDFC Checking", 5000000)
 	must(err)
-	_, err = s.CreateAccount(ctx, "Equity Card", "card", 0)
+	_, err = s.CreateAccount(ctx, "Equity Card", 0)
 	must(err)
-	_, err = s.CreateAccount(ctx, "Old Wallet", "cash", 25000)
+	_, err = s.CreateAccount(ctx, "Old Wallet", 25000)
 	must(err)
 	log := func(date string, amount int64, typ, cat, acct, dst string) {
 		t.Helper()

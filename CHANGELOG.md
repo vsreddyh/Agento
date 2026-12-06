@@ -8,6 +8,12 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [10.0.0]
+- **Money accounts no longer have a type (#662). BREAKING.**
+  Name, balance and archived state only — the cash/bank/card/wallet/other
+  field is deleted from storage on boot, and a type-only edit is now a 422.
+  Transaction types are unchanged.
+
 ## [9.22.0]
 - **Releases now ship from a version tag, in per-ABI APKs (#659).**
   Merging to `main` only runs tests and lint; pushing `agento-v<version>`

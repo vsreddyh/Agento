@@ -49,7 +49,7 @@ func TestMoneyWritesRequireAuth(t *testing.T) {
 		{http.MethodDelete, "/api/money/transactions/abc?dry_run=maybe", ""},
 		{http.MethodPost, "/api/money/transactions/abc", ""},
 		{http.MethodGet, "/api/money/accounts", ""},
-		{http.MethodPost, "/api/money/accounts", `{"name":"Cash","type":"cash"}`},
+		{http.MethodPost, "/api/money/accounts", `{"name":"Cash"}`},
 		{http.MethodPatch, "/api/money/accounts/abc", `{"name":"x"}`},
 		{http.MethodPost, "/api/money/accounts/abc/archive", ""},
 		{http.MethodPost, "/api/money/accounts/abc/unarchive", ""},
@@ -129,21 +129,30 @@ func TestMoneyWritesRoundTrip(t *testing.T) {
 		return w.Code, out
 	}
 
-	// Accounts: create, then id is used for everything below. Blank type
-	// defaults to cash and a negative seed stores (MCP create_account rule).
+	// Accounts: create, then id is used for everything below. A negative
+	// seed stores (MCP create_account rule); an unknown `type` key from an
+	// older client is ignored (never read), not rejected (#662).
 	code, cash := call(http.MethodPost, "/api/money/accounts",
 		`{"name":"writes-test-cash"}`)
 	if code != http.StatusOK {
 		t.Fatalf("create default account: got %d (%v)", code, cash)
 	}
 	code, acct := call(http.MethodPost, "/api/money/accounts",
-		`{"name":"writes-test","type":"cash","balance_paise":-500}`)
+		`{"name":"writes-test","type":"bank","balance_paise":-500}`)
 	if code != http.StatusOK || acct["account"] == nil {
 		t.Fatalf("create account: got %d (%v)", code, acct)
 	}
 	aid, _ := acct["account"].(map[string]any)["id"].(string)
 	if aid == "" {
 		t.Fatalf("create account: no id in %v", acct)
+	}
+	if _, ok := acct["account"].(map[string]any)["type"]; ok {
+		t.Fatalf("create account echoed a type: %v", acct)
+	}
+	// A type-only edit is an empty edit like any other: 422, no store touch.
+	code, empty := call(http.MethodPatch, "/api/money/accounts/"+aid, `{"type":"card"}`)
+	if code != http.StatusUnprocessableEntity {
+		t.Fatalf("type-only edit: got %d (%v), want 422", code, empty)
 	}
 
 	// Log: defaults date to today, echoes the normalized row.
@@ -244,7 +253,7 @@ func TestMoneyWritesRoundTrip(t *testing.T) {
 	// a bad limit — verbatim MCP text in each case.
 	for _, tc := range []struct{ name, body, want string }{
 		{"unknown category", `{"category":"nope","month":"2026-01","monthly_limit_paise":100}`, "does not exist"},
-		{"bad month", `{"category":"groceries","month":"2026-13","monthly_limit_paise":100}`, "must be YYYY-MM"},
+		{"bad month", `{"category":"groceries","month":"2026-13","monthly_limit_paise":100}`, "must be a real YYYY-MM month"},
 		{"zero limit", `{"category":"groceries","month":"2026-01","monthly_limit_paise":0}`, "must be > 0"},
 	} {
 		c, b := call(http.MethodPost, "/api/money/budgets", tc.body)
@@ -403,7 +412,7 @@ func TestMoneyErrorTextMatchesStore(t *testing.T) {
 		`{"amount_paise":10.5,"type":"expense","account":"Cash"}`); !strings.Contains(body, "amount_paise must be an integer") {
 		t.Errorf("fractional amount: body %s lacks shape text", body)
 	}
-	if body := money("/api/money/accounts", `{"type":"cash"}`); !strings.Contains(body, "account name is required") {
+	if body := money("/api/money/accounts", `{}`); !strings.Contains(body, "account name is required") {
 		t.Errorf("missing account name: body %s lacks store text", body)
 	}
 	if body := money("/api/money/categories", `{}`); !strings.Contains(body, "create_category name is required.") {
@@ -489,11 +498,13 @@ func TestMoneyAccountsValidateBody(t *testing.T) {
 		name, target, body string
 		method             string
 	}{
-		{"create missing name", "/api/money/accounts", `{"type":"cash"}`, http.MethodPost},
-		{"create fractional opening", "/api/money/accounts", `{"name":"Cash","type":"cash","balance_paise":1.5}`, http.MethodPost},
-		{"create non-string type", "/api/money/accounts", `{"name":"Cash","type":7}`, http.MethodPost},
-		{"create non-string name", "/api/money/accounts", `{"name":7,"type":"cash"}`, http.MethodPost},
+		{"create missing name", "/api/money/accounts", `{}`, http.MethodPost},
+		{"create fractional opening", "/api/money/accounts", `{"name":"Cash","balance_paise":1.5}`, http.MethodPost},
+		{"create non-string name", "/api/money/accounts", `{"name":7}`, http.MethodPost},
 		{"edit empty", "/api/money/accounts/abc123abc123abc123abc123", `{}`, http.MethodPatch},
+		// No valid fields at all: a lone unknown `type` is an empty edit.
+		{"edit type-only", "/api/money/accounts/abc123abc123abc123abc123", `{"type":"card"}`, http.MethodPatch},
+		{"edit fractional opening", "/api/money/accounts/abc123abc123abc123abc123", `{"opening_balance_paise":2.5}`, http.MethodPatch},
 		{"edit fractional opening", "/api/money/accounts/abc123abc123abc123abc123", `{"opening_balance_paise":2.5}`, http.MethodPatch},
 		{"edit non-string name", "/api/money/accounts/abc123abc123abc123abc123", `{"new_name":7}`, http.MethodPatch},
 		{"action unknown verb", "/api/money/accounts/abc/freeze", "", http.MethodPost},

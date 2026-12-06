@@ -29,7 +29,7 @@ func TestToolInputSchemaRequired(t *testing.T) {
 		input    any
 		required []string
 	}{
-		// store.CreateAccount rejects an empty name; the handler defaults type to cash.
+		// store.CreateAccount rejects an empty name.
 		{"create_account", createAccountInput{}, []string{"name"}},
 		{"edit_account", editAccountInput{}, []string{"name"}},
 		{"create_category", createCategoryInput{}, []string{"name"}},
@@ -111,8 +111,8 @@ func TestToolInputSchemaRequired(t *testing.T) {
 // has no way to narrow a delete.
 func TestOptionalFieldsAreStillDocumented(t *testing.T) {
 	optional := map[string][]string{
-		"create_account":      {"type", "balance_paise"},
-		"edit_account":        {"new_name", "type", "opening_balance_paise"},
+		"create_account":      {"balance_paise"},
+		"edit_account":        {"new_name", "opening_balance_paise"},
 		"create_category":     {},
 		"list_categories":     {},
 		"list_accounts":       {"include_archived"},

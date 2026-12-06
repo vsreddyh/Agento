@@ -12,12 +12,13 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 )
 
-// #559: rename keeps rows (they reference the id), collisions reject, retype
-// normalizes, and a seed correction moves the balance with no new row.
+// #559: rename keeps rows (they reference the id), collisions reject, and a
+// seed correction moves the balance with no new row. There is no retype any
+// more — accounts have no type (#662).
 func TestEditAccountLifecycle(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 100000); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
 		t.Fatalf("create: %v", err)
 	}
 	// Cash comes from the testStore seed.
@@ -27,7 +28,7 @@ func TestEditAccountLifecycle(t *testing.T) {
 	}
 	// Rename.
 	name := "HDFC Checking"
-	acct, err := s.EditAccount(ctx, "HDFC", &name, nil, nil)
+	acct, err := s.EditAccount(ctx, "HDFC", &name, nil)
 	if err != nil {
 		t.Fatalf("rename: %v", err)
 	}
@@ -40,21 +41,12 @@ func TestEditAccountLifecycle(t *testing.T) {
 	}
 	// Collision rejects.
 	clash := "Cash"
-	if _, err := s.EditAccount(ctx, "HDFC Checking", &clash, nil, nil); err == nil {
+	if _, err := s.EditAccount(ctx, "HDFC Checking", &clash, nil); err == nil {
 		t.Fatal("rename onto a taken name was accepted")
-	}
-	// Retype normalizes like create.
-	typ := "Cash"
-	acct, err = s.EditAccount(ctx, "HDFC Checking", nil, &typ, nil)
-	if err != nil {
-		t.Fatalf("retype: %v", err)
-	}
-	if acct["type"] != "cash" {
-		t.Fatalf("retyped account = %v, want cash", acct["type"])
 	}
 	// Seed correction moves the balance by exactly the delta, writing no row.
 	seed := int64(150000)
-	acct, err = s.EditAccount(ctx, "HDFC Checking", nil, nil, &seed)
+	acct, err = s.EditAccount(ctx, "HDFC Checking", nil, &seed)
 	if err != nil {
 		t.Fatalf("seed correction: %v", err)
 	}
@@ -65,11 +57,11 @@ func TestEditAccountLifecycle(t *testing.T) {
 		t.Fatalf("seed correction wrote rows: count=%d err=%v", n, err)
 	}
 	// Unknown account and no-op edits reject.
-	if _, err := s.EditAccount(ctx, "Nope", &name, nil, nil); err == nil {
+	if _, err := s.EditAccount(ctx, "Nope", &name, nil); err == nil {
 		t.Fatal("edit of an unknown account was accepted")
 	}
 	same := "HDFC Checking"
-	if _, err := s.EditAccount(ctx, "HDFC Checking", &same, nil, nil); err == nil {
+	if _, err := s.EditAccount(ctx, "HDFC Checking", &same, nil); err == nil {
 		t.Fatal("a no-op edit was accepted")
 	}
 }
@@ -171,7 +163,7 @@ func TestCategoriesLifecycle(t *testing.T) {
 func TestAccountFlowTransferVolumeFiltered(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "Bank", "bank", 0); err != nil {
+	if _, err := s.CreateAccount(ctx, "Bank", 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Insert(ctx, "2026-09-01", 100000, "transfer", "other", "Cash", "Bank", "", "", ""); err != nil {
@@ -200,7 +192,7 @@ func TestAccountFlowTransferVolumeFiltered(t *testing.T) {
 func TestAccountFlowCategoryFilterKeepsRealBalances(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
-	if _, err := s.CreateAccount(ctx, "HDFC", "bank", 50000); err != nil {
+	if _, err := s.CreateAccount(ctx, "HDFC", 50000); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := s.Insert(ctx, "2026-02-01", 1000, "expense", "groceries", "HDFC", "", "", "", ""); err != nil {

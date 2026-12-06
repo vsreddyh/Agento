@@ -57,7 +57,7 @@ func withTestStore(t *testing.T) {
 	store = s
 	// Every handler test assumes a Cash account exists, like the internal
 	// package's testStore seed.
-	if _, err := s.CreateAccount(ctx, "Cash", "cash", 0); err != nil {
+	if _, err := s.CreateAccount(ctx, "Cash", 0); err != nil {
 		t.Fatalf("seed Cash: %v", err)
 	}
 	t.Cleanup(func() {
@@ -568,6 +568,57 @@ func TestEditAccountRejectsEmptyEdits(t *testing.T) {
 	}
 	if !strings.Contains(errMsg, "at least one") {
 		t.Errorf("error %q does not state the one-field rule", errMsg)
+	}
+}
+
+// #662: an account is a name, a balance and an archived flag — there is no
+// type any more. The published schema carries additionalProperties:false and no
+// `type` property, so the SDK rejects a stray one before any handler runs
+// (`unexpected additional properties ["type"]`) — loud and self-correcting,
+// not a silently ignored field. The create echo and the list carry no type
+// either, so the agent surface cannot drift back. The calls below send a real
+// `type` argument and pin the rejection, rather than assuming it.
+func TestAccountTypeIsGone(t *testing.T) {
+	withTestStore(t)
+	text, errMsg := callTool(t, "create_account", map[string]any{
+		"name": "Legacy", "balance_paise": 500,
+	})
+	if errMsg != "" {
+		t.Fatalf("create_account: %s", errMsg)
+	}
+	var out struct {
+		Account map[string]any `json:"account"`
+	}
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		t.Fatalf("unmarshalling create_account: %v (raw %s)", err, text)
+	}
+	if _, present := out.Account["type"]; present {
+		t.Fatalf("create_account echoed a type: %v", out.Account)
+	}
+	if out.Account["name"] != "Legacy" {
+		t.Fatalf("created account = %v", out.Account)
+	}
+	rows, errMsg := callTool(t, "list_accounts", map[string]any{})
+	if errMsg != "" {
+		t.Fatalf("list_accounts: %s", errMsg)
+	}
+	if strings.Contains(rows, `"type"`) {
+		t.Fatalf("list_accounts still carries an account type: %s", rows)
+	}
+	// The field is gone, not ignored: both write verbs refuse it at the
+	// schema, so an old-style caller is corrected instead of silently
+	// succeeding with the field dropped.
+	for _, tc := range []struct {
+		tool string
+		args map[string]any
+	}{
+		{"create_account", map[string]any{"name": "Typed", "type": "card"}},
+		{"edit_account", map[string]any{"name": "Legacy", "type": "card"}},
+	} {
+		text, _, isErr := callToolFull(t, tc.tool, tc.args)
+		if !isErr || !strings.Contains(text, `unexpected additional properties ["type"]`) {
+			t.Fatalf("%s with a type = (isError %v, %q), want the schema rejection", tc.tool, isErr, text)
+		}
 	}
 }
 
