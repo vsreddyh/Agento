@@ -114,17 +114,17 @@ class HealthConnectManager(context: Context) {
     }
 
     /**
-     * One payload per IST day, oldest first, for the newest [days] days
-     * (30 on first install, a small rolling window afterwards).
+     * Up to one payload per non-empty IST day, oldest first, for the newest
+     * [days] days (30 on first install, a small rolling window afterwards).
      *
      * Re-reading a window every run is what makes a late Health Connect write
      * recoverable (#672): the watch's companion app can flush a day late, and
      * a today-only read leaves that record behind forever even though Health
      * Connect holds it. Months of "steps missing for a day" were exactly this.
      * Re-sending is free on the server — the day's scalars upsert, sleep
-     * entries dedupe by (day, start) and workouts by (day, type, minutes,
-     * kcal) — so the same window overlapping itself run after run costs
-     * nothing but a repeat.
+     * entries dedupe by (day, start, minutes) and workouts by (day, type,
+     * minutes, kcal) — so the same window overlapping itself run after run
+     * costs nothing but a repeat.
      *
      * Days with nothing to say are dropped rather than posted: an empty
      * payload writes nothing server-side, so posting it is pure noise.
