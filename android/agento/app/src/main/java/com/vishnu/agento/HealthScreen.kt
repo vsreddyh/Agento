@@ -107,7 +107,10 @@ internal fun HealthScreen(
         PermissionController.createRequestPermissionResultContract(),
     ) { granted ->
         model.refresh()
-        if (granted.intersect(HealthConnectManager.PERMISSIONS).isEmpty()) {
+        // Steps-gated like the view model below (#672 review): anything
+        // but Steps still needs the grant flow, even when the set is
+        // non-empty.
+        if (!HealthConnectManager.hasStepsGrant(granted)) {
             model.onSyncError("Permission screen returned without a grant")
         }
     }
@@ -217,7 +220,7 @@ internal fun HealthScreen(
                             else
                                 "Health sync needs the Health Connect app first."
                         else ->
-                            "Health Connect permissions missing — grant them in Settings to sync."
+                            "Steps permission is missing — grant it in Settings to sync."
                     }
                     MiuixText(
                         setupHint,

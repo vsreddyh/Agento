@@ -19,7 +19,7 @@ see GitHub Releases for older notes.
 - **"Watch data" line and a once-a-day stall nudge.** Health and Settings →
   Health sync now show how old the newest step reading is, and once it is
   past 12 hours you get one notification per day telling you to open MI
-  Fitness — whenever Health Connect itself is readable, even if the server
+  Fitness — whenever the Steps permission is granted, even if the server
   upload failed. A silent pipeline no longer looks like a quiet day. The
   nudge covers the last 3 days of catch-up: a stall that outlasts the
   rolling window still leaves its oldest days missing.

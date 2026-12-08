@@ -3,8 +3,6 @@ package com.vishnu.agento
 import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
-import androidx.health.connect.client.permission.HealthPermission
-import androidx.health.connect.client.records.StepsRecord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -176,8 +174,7 @@ object SyncRunner {
         // newest StepsRecord, so Sleep-only (or anything-but-Steps) is
         // Steps-unreadable — nudging "open MI Fitness" would prescribe the
         // wrong fix there, exactly like the zero-grant case.
-        val stepsRead = HealthPermission.getReadPermission(StepsRecord::class)
-        if (!granted.contains(stepsRead)) return
+        if (!HealthConnectManager.hasStepsGrant(granted)) return
         val prefs = context.getSharedPreferences(AgentoApp.PREFS_NAME, Context.MODE_PRIVATE)
         // A fresh probe first: when Health Connect answers, its timestamp is
         // the truth and the stored one is replaced.

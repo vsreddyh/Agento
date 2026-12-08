@@ -95,7 +95,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 emptySet()
             }
             _state.value = _state.value.copy(
-                permissionsGranted = granted.intersect(HealthConnectManager.PERMISSIONS).isNotEmpty(),
+                // Steps-gated (#672 review): Sleep-only reads as ungranted,
+                // because every step read the sync performs would throw.
+                permissionsGranted = HealthConnectManager.hasStepsGrant(granted),
                 // SDK available but the client failed to build (#435
                 // review): the null client also forces an empty grant set,
                 // so without this the section demands permissions for a

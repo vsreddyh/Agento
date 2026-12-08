@@ -62,6 +62,14 @@ class HealthConnectManager(context: Context) {
             HealthPermission.getReadPermission(ExerciseSessionRecord::class),
         )
 
+        /** Whether [granted] includes the Steps read — the one permission the
+         * sync aggregates and the freshness probe both need (#672 review).
+         * An any-grant check reads Sleep-only as healthy while every step
+         * read throws, so every gate answering "can we sync?" keys on this,
+         * not on the whole set. */
+        fun hasStepsGrant(granted: Set<String>): Boolean =
+            granted.contains(HealthPermission.getReadPermission(StepsRecord::class))
+
         /** Maps the Health Connect SDK status to the app's availability enum. */
         fun availabilityStatus(context: Context): HealthConnectAvailability =
             when (HealthConnectClient.getSdkStatus(context)) {
@@ -129,6 +137,16 @@ class HealthConnectManager(context: Context) {
      * Days with nothing to say are dropped rather than posted: an empty
      * payload writes nothing server-side, so posting it is pure noise.
      *
+     * Sessions ride along in ≤100-entry chunks — the server caps a batch at
+     * 100 sleeps + 100 workouts and 422s the whole payload past that, so a
+     * 30-day backfill posting a month of sessions on one payload would wedge
+     * itself: the newest payload 422s, `first_sync_done` never lands, and
+     * every retry re-posts the same oversized payload. Chunks fill day
+     * payloads newest-first (oldest-first posting then lands day scalars
+     * before their sessions); overflow becomes entries-only payloads, which
+     * the server files by each entry's own timestamps without touching day
+     * scalars.
+     *
      * A missing client yields an empty list — a transport floor, not a week
      * with no data. Check [available] first (#435).
      */
@@ -138,26 +156,54 @@ class HealthConnectManager(context: Context) {
             val now = Instant.now()
             val windows = istDayWindows(now, days)
             if (windows.isEmpty()) return@withContext emptyList()
-            // Sessions are read once over the whole window and ride on the
-            // newest payload: the server buckets each one by its OWN
-            // timestamps (wake date for sleep, start date for workouts), so
-            // which payload carries them cannot matter.
             val sleep = readSleep(c, windows.first().start, now)
             val workouts = readWorkouts(c, windows.first().start, now)
-            windows.mapIndexed { index, window ->
-                val hasTime = window.end > window.start
-                HealthSyncPayload(
-                    syncedAtIso = window.stamp,
-                    steps = if (hasTime) aggregateSteps(c, window.start, window.end) else null,
-                    activeCaloriesKcal =
-                        if (hasTime) aggregateActiveCalories(c, window.start, window.end) else null,
-                    sleep = if (index == windows.lastIndex) sleep else emptyList(),
-                    workouts = if (index == windows.lastIndex) workouts else emptyList(),
-                )
-            }.filter {
-                it.steps != null || it.activeCaloriesKcal != null ||
-                    it.sleep.isNotEmpty() || it.workouts.isNotEmpty()
+            // Scalars per day; days with neither are dropped here — sessions
+            // join below, so a session-only day still posts.
+            val payloads = windows.mapNotNull { window ->
+                if (window.end <= window.start) return@mapNotNull null
+                val steps = aggregateSteps(c, window.start, window.end)
+                val calories = aggregateActiveCalories(c, window.start, window.end)
+                if (steps == null && calories == null) return@mapNotNull null
+                HealthSyncPayload(syncedAtIso = window.stamp, steps = steps, activeCaloriesKcal = calories)
+            }.toMutableList()
+            if (payloads.isEmpty() && sleep.isEmpty() && workouts.isEmpty()) return@withContext emptyList()
+            if (payloads.isEmpty()) {
+                // Sessions with no day scalars at all still need a carrier:
+                // entries-only, filed by each entry's own timestamps.
+                payloads.add(HealthSyncPayload(syncedAtIso = now.toString()))
             }
+            var s = 0
+            var w = 0
+            // Fill day payloads newest-first, one ≤100 chunk of each per
+            // payload — the server's per-batch cap.
+            for (i in payloads.indices.reversed()) {
+                if (s >= sleep.size && w >= workouts.size) break
+                val sEnd = minOf(s + 100, sleep.size)
+                val wEnd = minOf(w + 100, workouts.size)
+                payloads[i] = payloads[i].copy(
+                    sleep = sleep.subList(s, sEnd).toList(),
+                    workouts = workouts.subList(w, wEnd).toList(),
+                )
+                s = sEnd
+                w = wEnd
+            }
+            // Overflow past what the day payloads hold becomes entries-only
+            // payloads stamped now — scalars untouched server-side.
+            while (s < sleep.size || w < workouts.size) {
+                val sEnd = minOf(s + 100, sleep.size)
+                val wEnd = minOf(w + 100, workouts.size)
+                payloads.add(
+                    HealthSyncPayload(
+                        syncedAtIso = now.toString(),
+                        sleep = sleep.subList(s, sEnd).toList(),
+                        workouts = workouts.subList(w, wEnd).toList(),
+                    )
+                )
+                s = sEnd
+                w = wEnd
+            }
+            payloads
         }
     }
 
