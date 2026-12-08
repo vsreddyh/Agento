@@ -65,10 +65,23 @@ class HealthConnectManager(context: Context) {
         /** Whether [granted] includes the Steps read — the one permission the
          * sync aggregates and the freshness probe both need (#672 review).
          * An any-grant check reads Sleep-only as healthy while every step
-         * read throws, so every gate answering "can we sync?" keys on this,
-         * not on the whole set. */
+         * read throws, so no gate answers "can we sync?" with any-grant.
+         * Steps is necessary everywhere but sufficient only for the
+         * freshness probe (which reads Steps alone): the sync itself
+         * aggregates every type in [PERMISSIONS], so it gates on
+         * [hasFullGrant] — a denied Sleep would otherwise throw out of
+         * `readSleep` and fail the whole run past the gate. */
         fun hasStepsGrant(granted: Set<String>): Boolean =
             granted.contains(HealthPermission.getReadPermission(StepsRecord::class))
+
+        /** Whether [granted] covers every permission the sync aggregates
+         * (#672 review, round 13): the gate for `syncOnce`, the UI grant
+         * state and both grant-result checks. Partial grants read as
+         * ungranted — a granted-Steps-but-denied-Sleep run would otherwise
+         * throw out of the Sleep read and FAILED with provider text and no
+         * next step. */
+        fun hasFullGrant(granted: Set<String>): Boolean =
+            granted.containsAll(PERMISSIONS)
 
         /** Maps the Health Connect SDK status to the app's availability enum. */
         fun availabilityStatus(context: Context): HealthConnectAvailability =

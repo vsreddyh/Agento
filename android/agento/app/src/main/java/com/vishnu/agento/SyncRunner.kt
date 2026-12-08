@@ -107,10 +107,12 @@ object SyncRunner {
             return SyncResult(false, null, message)
         }
         val granted = manager.grantedPermissions()
-        // Steps-gated like every other gate (#672 review): Sleep-only must
-        // get the clean "permissions not granted" refusal, not a
-        // SecurityException from the first step aggregate.
-        if (!HealthConnectManager.hasStepsGrant(granted)) {
+        // Full-set gate (#672 review, round 13): Steps-only is necessary
+        // but not sufficient — the run also aggregates calories, sleep and
+        // workouts, and a denied type throws out of its read past an
+        // any-grant gate. Partial grants get the clean refusal, not a
+        // SecurityException from the first denied aggregate.
+        if (!HealthConnectManager.hasFullGrant(granted)) {
             return SyncResult(false, null, "Health Connect permissions not granted")
         }
         val client = SyncClient(context)
@@ -165,12 +167,15 @@ object SyncRunner {
         var lastSuccess: SyncResult? = null
         val refused = mutableListOf<Int>()
         var last: SyncResult = SyncResult(true, null, "")
-        // "2 of 3 days posted" — carriers counted separately, so overflow
-        // batches never inflate the day denominator (#672 review).
+        // "2 of 3 days posted (+1 of 1 session batches)" — carriers
+        // counted separately, so overflow batches never inflate the day
+        // denominator, and either half is omitted when its total is zero
+        // (a sessions-only window has no days to count, #672 review).
         fun progressPhrase(): String {
-            val daysPart = "$landedDays of $dayTotal days posted"
-            if (carrierTotal == 0) return daysPart
-            return "$daysPart (+$landedCarriers of $carrierTotal session batches)"
+            val daysPart = if (dayTotal == 0) null else "$landedDays of $dayTotal days posted"
+            val carrierPart =
+                if (carrierTotal == 0) null else "+$landedCarriers of $carrierTotal session batches"
+            return listOfNotNull(daysPart, carrierPart).joinToString(" ")
         }
         for (p in payloads) {
             val r = client.post(p)

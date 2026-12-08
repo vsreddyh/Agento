@@ -140,10 +140,10 @@ internal fun SettingsScreen(
         // Success is read from the launcher result, not from view-model
         // state: refresh() re-reads the grant asynchronously, so the state
         // immediately after it is still the pre-grant value (same reason
-        // HealthScreen reads the result set). Steps-gated like everywhere
-        // else (#672 review).
+        // HealthScreen reads the result set). Full-set like everywhere
+        // else (#672 review, round 13).
         viewModel.refresh()
-        if (!HealthConnectManager.hasStepsGrant(granted)) {
+        if (!HealthConnectManager.hasFullGrant(granted)) {
             viewModel.onSyncError("Permission screen returned without a grant")
         }
     }

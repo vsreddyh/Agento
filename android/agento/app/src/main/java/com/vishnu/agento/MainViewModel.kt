@@ -95,9 +95,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 emptySet()
             }
             _state.value = _state.value.copy(
-                // Steps-gated (#672 review): Sleep-only reads as ungranted,
-                // because every step read the sync performs would throw.
-                permissionsGranted = HealthConnectManager.hasStepsGrant(granted),
+                // Full-set gate (#672 review, round 13): Steps is necessary
+                // but not sufficient — the run aggregates every type, so a
+                // partial grant reads as ungranted instead of FAILEDing with
+                // provider text past the gate.
+                permissionsGranted = HealthConnectManager.hasFullGrant(granted),
                 // SDK available but the client failed to build (#435
                 // review): the null client also forces an empty grant set,
                 // so without this the section demands permissions for a
