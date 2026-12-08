@@ -3,6 +3,8 @@ package com.vishnu.agento
 import android.content.Context
 import android.util.Log
 import androidx.core.content.edit
+import androidx.health.connect.client.permission.HealthPermission
+import androidx.health.connect.client.records.StepsRecord
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -153,11 +155,14 @@ object SyncRunner {
      * same fact said once, out loud, instead of being discovered weeks later.
      *
      * Runs whatever the POST did: a dead server must not silence the
-     * watch-stalled signal. But it does nothing without a readable Health
-     * Connect — no platform, or no grant, means the probe cannot answer, and
-     * a "stalled watch" nudge for a missing permission would prescribe the
-     * wrong fix. A probe failure is never a sync failure either: the payload
-     * path already reported, and a dead probe must not turn a green run red.
+     * watch-stalled signal. But it does nothing without Steps readability —
+     * no platform, or no Steps grant, means the probe cannot answer, and a
+     * "stalled watch" nudge for a missing permission would prescribe the
+     * wrong fix (re-grant Steps, not open MI Fitness). A probe failure is
+     * never a sync failure either: the payload path already reported, and a
+     * dead probe must not turn a green run red — nor nudge, since an error
+     * is not an empty: only a genuine empty probe falls back to the stored
+     * stamp.
      */
     private suspend fun recordFreshness(context: Context, manager: HealthConnectManager) {
         if (!manager.available) return
@@ -167,25 +172,35 @@ object SyncRunner {
             Log.w(TAG, "freshness grant check failed", e)
             return
         }
-        if (granted.intersect(HealthConnectManager.PERMISSIONS).isEmpty()) return
+        // Steps specifically, not any-grant (#672 review): the signal is the
+        // newest StepsRecord, so Sleep-only (or anything-but-Steps) is
+        // Steps-unreadable — nudging "open MI Fitness" would prescribe the
+        // wrong fix there, exactly like the zero-grant case.
+        val stepsRead = HealthPermission.getReadPermission(StepsRecord::class)
+        if (!granted.contains(stepsRead)) return
         val prefs = context.getSharedPreferences(AgentoApp.PREFS_NAME, Context.MODE_PRIVATE)
         // A fresh probe first: when Health Connect answers, its timestamp is
         // the truth and the stored one is replaced.
+        var probeFailed = false
         val probe = try {
             manager.newestStepAt()
         } catch (e: Exception) {
             Log.w(TAG, "freshness probe failed", e)
+            probeFailed = true
             null
         }
+        if (probeFailed) return
         if (probe != null) {
             prefs.edit { putString(KEY_WATCH_DATA_AT, probe.toString()) }
         }
-        // When the probe is empty — no steps inside its window, or a transient
-        // read failure — fall back to the stored timestamp (#672 review): a
-        // stall older than the probe window must keep ageing and keep nudging
-        // instead of freezing silent. With neither, there is no baseline yet
-        // (fresh install, or a user who never logs steps), so there is
-        // nothing to call stale.
+        // When the probe is genuinely empty — no steps inside its window —
+        // fall back to the stored timestamp (#672 review): a stall older
+        // than the probe window must keep ageing and keep nudging instead of
+        // freezing silent. A failed probe (flagged above) never falls back:
+        // an error is not an empty, and nudging "open MI Fitness" for a
+        // provider crash would prescribe the wrong fix. With neither, there
+        // is no baseline yet (fresh install, or a user who never logs
+        // steps), so there is nothing to call stale.
         val now = Instant.now()
         val hours = effectiveStaleHours(probe, prefs.getString(KEY_WATCH_DATA_AT, "").orEmpty(), now)
             ?: return
