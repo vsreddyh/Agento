@@ -29,6 +29,13 @@ data class UiState(
     val backupBusy: Boolean = false,
     val lastResult: String = "",
     val lastSyncAt: String = "",
+    /** Newest Health Connect step record seen by the last Steps-readable run
+     * (#672): the watch's freshness, as opposed to [lastSyncAt], which only
+     * advances when Agento lands rows. Freshness is recorded whenever the
+     * Steps read is granted, even if the server upload failed — after
+     * an offline/401 run with a live watch, this advances while last-sync
+     * does not, which is the intended signal. */
+    val watchDataAt: String = "",
 )
 
 /** Owns health-sync config and status for the thin phone client. */
@@ -72,6 +79,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             serverUrl = ServerEndpoint.base(prefs),
             password = ServerEndpoint.password(prefs),
             lastSyncAt = prefs.getString("last_sync_at", "") ?: "",
+            watchDataAt = prefs.getString(KEY_WATCH_DATA_AT, "") ?: "",
         )
         val availability = HealthConnectManager.availabilityStatus(getApplication())
         _state.value = _state.value.copy(
@@ -87,7 +95,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 emptySet()
             }
             _state.value = _state.value.copy(
-                permissionsGranted = granted.intersect(HealthConnectManager.PERMISSIONS).isNotEmpty(),
+                // Full-set gate (#672 review, round 13): Steps is necessary
+                // but not sufficient — the run aggregates every type, so a
+                // partial grant reads as ungranted instead of FAILEDing with
+                // provider text past the gate.
+                permissionsGranted = HealthConnectManager.hasFullGrant(granted),
                 // SDK available but the client failed to build (#435
                 // review): the null client also forces an empty grant set,
                 // so without this the section demands permissions for a
@@ -130,14 +142,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Guards re-entry, stamps last sync time only on success, then refreshes. */
+    /** Guards re-entry; stamps last sync time when the run landed rows, then refreshes. */
     fun syncNow() {
         if (_state.value.syncing) return
         _state.value = _state.value.copy(syncing = true, lastResult = "syncing…")
         val app = getApplication<Application>()
         SyncRunner.runAsync(app) { result ->
             val prefs = app.getSharedPreferences(AgentoApp.PREFS_NAME, android.content.Context.MODE_PRIVATE)
-            if (result.success) {
+            // Landed rows only (#672 review): an all-refused run is
+            // success-with-note with zero rows written, and an abort can
+            // carry landed progress with success=false — stamping either
+            // blindly would misread. Rows on the server is what advances
+            // the stamp, whatever the verdict.
+            if (result.landed > 0) {
                 prefs.edit {
                     putString("last_sync_at", java.time.Instant.now().toString())
                 }
@@ -145,7 +162,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = _state.value.copy(
                 syncing = false,
                 lastResult = if (result.success) {
-                    "OK (${result.statusCode}) — ${result.message.take(80)}"
+                    successRecord(result.statusCode, result.message)
                 } else {
                     "FAILED — ${result.message}"
                 },
@@ -153,6 +170,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             refresh()
         }
     }
+}
+
+/**
+ * The sync card's success record (#672): the status when a POST produced
+ * one, and a bare "OK" when the run posted nothing at all — a rolling window
+ * with no data in it never reaches the server, and "OK (null) — …" reads
+ * like a bug rather than the empty pipeline it is reporting.
+ */
+internal fun successRecord(statusCode: Int?, message: String): String {
+    val stamp = statusCode?.let { "OK ($it)" } ?: "OK"
+    return "$stamp — ${message.take(80)}"
 }
 
 /**

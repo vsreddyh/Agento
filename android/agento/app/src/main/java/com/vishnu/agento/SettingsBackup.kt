@@ -63,6 +63,14 @@ object SettingsBackup {
         add(ServerEndpoint.PASSWORD_KEY)
         add("theme_mode")
         add("last_sync_at")
+        // Watch freshness (#672): the newest step timestamp the Health and
+        // Settings cards read, plus the IST date the stall nudge last fired.
+        // Device-local bookkeeping like last_sync_at — restored together, so
+        // a backup never brings back an old "Last sync" with a blank watch
+        // line. last_sync_at stays for the same reason; neither is a setting
+        // the user edits.
+        add(KEY_WATCH_DATA_AT)
+        add(KEY_WATCH_STALE_WARNED)
         // Behaviour (#355): stored TTS voice name, "" for engine default.
         add(BehaviourSettings.KEY_TTS_VOICE)
     }

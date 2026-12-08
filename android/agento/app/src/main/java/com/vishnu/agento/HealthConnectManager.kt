@@ -18,9 +18,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.Duration
 import java.time.Instant
-import java.time.LocalDate
-import java.time.ZoneOffset
-import java.time.format.DateTimeFormatter
 
 /**
  * Reads health data from Health Connect and shapes it into [HealthSyncPayload]
@@ -65,7 +62,26 @@ class HealthConnectManager(context: Context) {
             HealthPermission.getReadPermission(ExerciseSessionRecord::class),
         )
 
-        private val UTC: DateTimeFormatter = DateTimeFormatter.ISO_INSTANT
+        /** Whether [granted] includes the Steps read — the one permission the
+         * sync aggregates and the freshness probe both need (#672 review).
+         * An any-grant check reads Sleep-only as healthy while every step
+         * read throws, so no gate answers "can we sync?" with any-grant.
+         * Steps is necessary everywhere but sufficient only for the
+         * freshness probe (which reads Steps alone): the sync itself
+         * aggregates every type in [PERMISSIONS], so it gates on
+         * [hasFullGrant] — a denied Sleep would otherwise throw out of
+         * `readSleep` and fail the whole run past the gate. */
+        fun hasStepsGrant(granted: Set<String>): Boolean =
+            granted.contains(HealthPermission.getReadPermission(StepsRecord::class))
+
+        /** Whether [granted] covers every permission the sync aggregates
+         * (#672 review, round 13): the gate for `syncOnce`, the UI grant
+         * state and both grant-result checks. Partial grants read as
+         * ungranted — a granted-Steps-but-denied-Sleep run would otherwise
+         * throw out of the Sleep read and FAILED with provider text and no
+         * next step. */
+        fun hasFullGrant(granted: Set<String>): Boolean =
+            granted.containsAll(PERMISSIONS)
 
         /** Maps the Health Connect SDK status to the app's availability enum. */
         fun availabilityStatus(context: Context): HealthConnectAvailability =
@@ -119,75 +135,118 @@ class HealthConnectManager(context: Context) {
     }
 
     /**
-     * Today's payload: steps + active calories since UTC midnight, sleep and
-     * workouts from the last 24h (covers last night's sleep spilling past midnight).
-     * A missing client yields an empty-shaped payload — a transport floor, not
-     * a day with no data. Check [available] first (#435).
+     * Up to one day payload per non-empty IST day, oldest first, for the
+     * newest [days] days (30 on first install, a small rolling window
+     * afterwards) — plus a single entries-only carrier when the window
+     * holds sessions but no scalars, and overflow carriers when sessions
+     * exceed the day payloads' capacity (see below).
+     *
+     * Re-reading a window every run is what makes a late Health Connect write
+     * recoverable (#672): the watch's companion app can flush a day late, and
+     * a today-only read leaves that record behind forever even though Health
+     * Connect holds it. Months of "steps missing for a day" were exactly this.
+     * Re-sending is free on the server — the day's scalars upsert, sleep
+     * entries dedupe by (day, start, minutes) and workouts by (day, type,
+     * minutes, kcal) — so the same window overlapping itself run after run
+     * costs nothing but a repeat.
+     *
+     * Days with nothing to say are dropped rather than posted: an empty
+     * payload writes nothing server-side, so posting it is pure noise.
+     *
+     * Sessions ride along in ≤100-entry chunks — the server caps a batch at
+     * 100 sleeps + 100 workouts and 422s the whole payload past that, so a
+     * 30-day backfill posting a month of sessions on one payload would wedge
+     * itself: the newest payload 422s, `first_sync_done` never lands, and
+     * every retry re-posts the same oversized payload. Chunks fill day
+     * payloads newest-first (oldest-first posting then lands day scalars
+     * before their sessions); overflow becomes entries-only payloads, which
+     * the server files by each entry's own timestamps without touching day
+     * scalars.
+     *
+     * A missing client yields an empty list — a transport floor, not a week
+     * with no data. Check [available] first (#435).
      */
-    suspend fun collectToday(): HealthSyncPayload {
-        val c = client ?: return HealthSyncPayload(
-            syncedAtIso = UTC.format(Instant.now()),
-            steps = null,
-            activeCaloriesKcal = null,
-            sleep = emptyList(),
-            workouts = emptyList(),
-        )
+    suspend fun collectDays(days: Int = 30): List<HealthSyncPayload> {
+        val c = client ?: return emptyList()
         return withContext(Dispatchers.IO) {
             val now = Instant.now()
-            val startOfDay = LocalDate.now(ZoneOffset.UTC)
-                .atStartOfDay(ZoneOffset.UTC)
-                .toInstant()
-
-            val steps = aggregateSteps(c, startOfDay, now)
-            val calories = aggregateActiveCalories(c, startOfDay, now)
-            val sleep = readSleep(c, startOfDay.minusSeconds(86400), now)
-            val workouts = readWorkouts(c, startOfDay.minusSeconds(86400), now)
-
-            HealthSyncPayload(
-                syncedAtIso = UTC.format(now),
-                steps = steps,
-                activeCaloriesKcal = calories,
-                sleep = sleep,
-                workouts = workouts,
-            )
+            val windows = istDayWindows(now, days)
+            if (windows.isEmpty()) return@withContext emptyList()
+            val sleep = readSleep(c, windows.first().start, now)
+            val workouts = readWorkouts(c, windows.first().start, now)
+            // Scalars per day; days with neither are dropped here — sessions
+            // join below, so a session-only day still posts.
+            val payloads = windows.mapNotNull { window ->
+                if (window.end <= window.start) return@mapNotNull null
+                val steps = aggregateSteps(c, window.start, window.end)
+                val calories = aggregateActiveCalories(c, window.start, window.end)
+                if (steps == null && calories == null) return@mapNotNull null
+                HealthSyncPayload(syncedAtIso = window.stamp, steps = steps, activeCaloriesKcal = calories)
+            }.toMutableList()
+            if (payloads.isEmpty() && sleep.isEmpty() && workouts.isEmpty()) return@withContext emptyList()
+            if (payloads.isEmpty()) {
+                // Sessions with no day scalars at all still need a carrier:
+                // entries-only, filed by each entry's own timestamps.
+                payloads.add(HealthSyncPayload(syncedAtIso = now.toString()))
+            }
+            var s = 0
+            var w = 0
+            // Fill day payloads newest-first, one ≤100 chunk of each per
+            // payload — the server's per-batch cap.
+            for (i in payloads.indices.reversed()) {
+                if (s >= sleep.size && w >= workouts.size) break
+                val sEnd = minOf(s + 100, sleep.size)
+                val wEnd = minOf(w + 100, workouts.size)
+                payloads[i] = payloads[i].copy(
+                    sleep = sleep.subList(s, sEnd).toList(),
+                    workouts = workouts.subList(w, wEnd).toList(),
+                )
+                s = sEnd
+                w = wEnd
+            }
+            // Overflow past what the day payloads hold becomes entries-only
+            // payloads stamped now — scalars untouched server-side.
+            while (s < sleep.size || w < workouts.size) {
+                val sEnd = minOf(s + 100, sleep.size)
+                val wEnd = minOf(w + 100, workouts.size)
+                payloads.add(
+                    HealthSyncPayload(
+                        syncedAtIso = now.toString(),
+                        sleep = sleep.subList(s, sEnd).toList(),
+                        workouts = workouts.subList(w, wEnd).toList(),
+                    )
+                )
+                s = sEnd
+                w = wEnd
+            }
+            payloads
         }
     }
 
     /**
-     * One payload per day for the last [days] days (first install / reinstall).
-     * Days with neither steps nor calories are skipped; sleep + workouts ride
-     * on the most recent payload since the server dedupes by timestamp.
+     * End time of the newest step record in the last [days] days, or null
+     * when Health Connect has no steps in the window. This is the
+     * watch-freshness signal (#672): it answers "when did the watch last
+     * actually deliver data?" instead of the sync card's "when did Agento
+     * last POST?", which keeps saying "synced 12 minutes ago" while every
+     * day is empty. The window matches the first-install backfill so a
+     * returning watch is still inside it; a stall older than that leans on
+     * the stored `watch_data_at` instead (see [effectiveStaleHours]), so the
+     * nudge never freezes silent just because the probe came back empty.
      */
-    suspend fun collectBackfill(days: Int = 30): List<HealthSyncPayload> {
-        val c = client ?: return emptyList()
+    suspend fun newestStepAt(days: Int = 30): Instant? {
+        val c = client ?: return null
         return withContext(Dispatchers.IO) {
             val now = Instant.now()
-            val start = now.minusSeconds(days * 86400L)
-            val sleep = readSleep(c, start, now)
-            val workouts = readWorkouts(c, start, now)
-
-            val payloads = mutableListOf<HealthSyncPayload>()
-            for (i in 0 until days) {
-                val dayStart = start.plusSeconds(i * 86400L)
-                val dayEnd = minOf(dayStart.plusSeconds(86400L), now)
-                if (dayEnd <= dayStart) break
-                val steps = aggregateSteps(c, dayStart, dayEnd)
-                val calories = aggregateActiveCalories(c, dayStart, dayEnd)
-                if (steps == null && calories == null) continue
-                payloads.add(
-                    HealthSyncPayload(
-                        syncedAtIso = UTC.format(dayStart),
-                        steps = steps,
-                        activeCaloriesKcal = calories,
-                        sleep = emptyList(),
-                        workouts = emptyList(),
-                    )
+            val records = c.readRecords(
+                ReadRecordsRequest(
+                    recordType = StepsRecord::class,
+                    timeRangeFilter = TimeRangeFilter.between(now.minusSeconds(days * 86400L), now),
+                    ascendingOrder = false,
+                    pageSize = 1,
                 )
-            }
-            payloads.lastOrNull()?.let {
-                payloads[payloads.size - 1] = it.copy(sleep = sleep, workouts = workouts)
-            }
-            payloads
+            ).records
+            records.maxOfOrNull { it.endTime }
         }
     }
 
@@ -280,6 +339,51 @@ class HealthConnectManager(context: Context) {
             )
         ).records
         return records.associate { it.metadata.id to it.energy.inKilocalories }
+    }
+}
+
+/**
+ * One IST calendar day's read window (#672): the instant range to
+ * aggregate over, plus the stamp that files it server-side.
+ *
+ * [stamp] is noon IST, not midnight: the server buckets scalars onto the IST
+ * date of `syncedAtIso` (health-api `localDate`), so any instant inside the
+ * day works — noon is the one furthest from both boundaries, so no rounding
+ * or inclusivity difference can move it to a neighbouring date. It is also
+ * never in the future (today's window before noon stamps `now`), because the
+ * stamp is what the ledger claims the sync happened at. The old code
+ * aggregated a UTC day and stamped it with `now`, which filed everything
+ * taken before 05:30 IST under the previous day.
+ */
+internal data class DayWindow(
+    /** The IST calendar date this window covers, `YYYY-MM-DD`. */
+    val day: String,
+    val start: Instant,
+    val end: Instant,
+    val stamp: String,
+)
+
+/**
+ * The newest [days] IST calendar days ending on [now]'s IST date, oldest
+ * first, with today's window clipped at [now]. Pure so the day arithmetic —
+ * which is the whole bug this fixes — is testable without a device.
+ * Fewer than one day, or [now] exactly at an IST midnight, still yields
+ * [days] windows; a window never runs backwards.
+ */
+internal fun istDayWindows(now: Instant, days: Int): List<DayWindow> {
+    if (days <= 0) return emptyList()
+    val today = now.atZone(IST).toLocalDate()
+    return (days - 1 downTo 0).map { back ->
+        val day = today.minusDays(back.toLong())
+        val start = day.atStartOfDay(IST).toInstant()
+        val end = minOf(day.plusDays(1).atStartOfDay(IST).toInstant(), now)
+        val noon = day.atTime(12, 0).atZone(IST).toInstant()
+        DayWindow(
+            day = day.toString(),
+            start = start,
+            end = end,
+            stamp = minOf(noon, end).toString(),
+        )
     }
 }
 

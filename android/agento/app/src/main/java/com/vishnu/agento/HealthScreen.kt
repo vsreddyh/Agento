@@ -107,7 +107,10 @@ internal fun HealthScreen(
         PermissionController.createRequestPermissionResultContract(),
     ) { granted ->
         model.refresh()
-        if (granted.intersect(HealthConnectManager.PERMISSIONS).isEmpty()) {
+        // Full-set like the view model below (#672 review, round 13):
+        // anything less than every permission still needs the grant flow,
+        // even when the set is non-empty.
+        if (!HealthConnectManager.hasFullGrant(granted)) {
             model.onSyncError("Permission screen returned without a grant")
         }
     }
@@ -150,8 +153,20 @@ internal fun HealthScreen(
                         MiuixText("Syncing…")
                     sync.lastSyncAt.isNotBlank() ->
                         MiuixText("Last sync ${formatSyncTime(sync.lastSyncAt)}")
-                    else -> MiuixText("Never synced on this device.")
+                    else -> MiuixText("No rows landed yet on this device.")
                 }
+                // Watch freshness (#672): "last sync" answers when Agento
+                // last landed rows; this answers whether the watch delivered
+                // anything worth posting. Without it a stalled watch reads
+                // as a perfectly healthy sync.
+                watchFreshnessLine(sync.watchDataAt, java.time.Instant.now()).takeIf { it.isNotEmpty() }
+                    ?.let { line ->
+                        MiuixText(
+                            line,
+                            style = MiuixTheme.textStyles.footnote2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
                 val syncFailure = syncFailureOf(sync.lastResult)
                 if (syncFailure.isNotEmpty()) {
                     // Failures ride ErrorCard like Settings (prefix stripped,
@@ -205,7 +220,7 @@ internal fun HealthScreen(
                             else
                                 "Health sync needs the Health Connect app first."
                         else ->
-                            "Health Connect permissions missing — grant them in Settings to sync."
+                            "Health Connect permissions are missing — grant them in Settings to sync."
                     }
                     MiuixText(
                         setupHint,

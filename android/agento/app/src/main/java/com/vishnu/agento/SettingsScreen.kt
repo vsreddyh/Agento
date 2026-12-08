@@ -16,6 +16,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import android.speech.tts.TextToSpeech
 import android.util.Log
@@ -135,9 +136,14 @@ internal fun SettingsScreen(
 
     val hcRequest = rememberLauncherForActivityResult(
         PermissionController.createRequestPermissionResultContract()
-    ) {
+    ) { granted ->
+        // Success is read from the launcher result, not from view-model
+        // state: refresh() re-reads the grant asynchronously, so the state
+        // immediately after it is still the pre-grant value (same reason
+        // HealthScreen reads the result set). Full-set like everywhere
+        // else (#672 review, round 13).
         viewModel.refresh()
-        if (!viewModel.state.value.permissionsGranted) {
+        if (!HealthConnectManager.hasFullGrant(granted)) {
             viewModel.onSyncError("Permission screen returned without a grant")
         }
     }
@@ -367,6 +373,21 @@ internal fun SettingsScreen(
                         var paused by remember(settingsRefresh) {
                             mutableStateOf(BehaviourSettings.syncPaused(context))
                         }
+                        // Re-read on resume: the toggle lives in a system
+                        // screen, so returning from it is the only moment the
+                        // answer can change.
+                        val batteryExempt = remember(resumeTick) {
+                            runCatching {
+                                (context.getSystemService(Context.POWER_SERVICE) as PowerManager)
+                                    .isIgnoringBatteryOptimizations(context.packageName)
+                            }.getOrDefault(false)
+                        }
+                        val notifBlocked = remember(resumeTick) {
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.POST_NOTIFICATIONS,
+                                ) != PackageManager.PERMISSION_GRANTED
+                        }
 
                         /** Three-step gate: install Health Connect, grant permissions, then sync. */
                         when {
@@ -539,9 +560,63 @@ internal fun SettingsScreen(
                             }
                         }
 
+                        // Background reliability (#672): a periodic worker is
+                        // only a promise. Doze and vendor app-killing can
+                        // defer it for hours, and the deferred run is
+                        // indistinguishable from a stalled watch. This row
+                        // exists to make the state visible, because "sync
+                        // every hour" reads as a guarantee otherwise. The
+                        // exemption needs no runtime permission: opening the
+                        // system list and letting the user toggle Agento is
+                        // enough, and it avoids the Play policy around
+                        // requesting the exemption directly.
+                        SectionCard(
+                            title = "Background reliability",
+                            subtitle = "Android can defer or skip a background sync while the phone sleeps, " +
+                                "and Xiaomi's own battery saver can do it far more aggressively. " +
+                                "Unrestricted battery keeps Agento's schedule — the button below fixes " +
+                                "Agento only; MI Fitness needs the same exemption separately from " +
+                                "Xiaomi's own battery settings.",
+                        ) {
+                            HintLine(
+                                if (batteryExempt) {
+                                    "Agento is exempt from battery optimization."
+                                } else {
+                                    "Agento is battery-optimized — background syncs can be deferred."
+                                }
+                            )
+                            // The stall nudge is a notification, so a blocked
+                            // grant means the one warning that would have
+                            // surfaced the gap never arrives (#672).
+                            if (notifBlocked) {
+                                HintLine("Notifications are blocked — the stalled-watch warning can't appear.")
+                            }
+                            MiuixButton(
+                                onClick = {
+                                    // A vendor ROM may have no such screen; the
+                                    // failure is silent because the line above
+                                    // already states the current truth.
+                                    runCatching {
+                                        context.startActivity(
+                                            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+                                        )
+                                    }.onFailure { Log.e("SettingsScreen", "battery settings unavailable", it) }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                MiuixText("Open Agento battery settings")
+                            }
+                        }
+
                         if (state.lastSyncAt.isNotEmpty()) {
                             HintLine("Last sync: ${formatSyncTime(state.lastSyncAt)}")
                         }
+                        // Watch freshness (#672): last-sync says rows landed;
+                        // this says whether the watch gave it
+                        // anything. The stalled case is what used to surface
+                        // weeks later as a silent hole in the ledger.
+                        watchFreshnessLine(state.watchDataAt, java.time.Instant.now())
+                            .takeIf { it.isNotEmpty() }?.let { HintLine(it) }
                         val syncFailure = syncFailureOf(state.lastResult)
                         if (syncFailure.isNotEmpty()) {
                             ErrorCard(raw = syncFailure)

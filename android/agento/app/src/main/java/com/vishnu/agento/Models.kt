@@ -39,4 +39,9 @@ data class SyncResult(
     val success: Boolean,
     val statusCode: Int? = null,
     val message: String = "",
+    /** Payloads this run landed server-side (#672): refusals and aborts
+     * don't count. `last_sync_at` stamps only when this is positive, so an
+     * all-refused run — success-with-note, zero rows written — never reads
+     * as a healthy POST. */
+    val landed: Int = 0,
 )
