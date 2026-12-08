@@ -88,6 +88,23 @@ class SyncWindowTest {
     }
 
     @Test
+    fun `the live probe wins, the stored stamp keeps old stalls ageing`() {
+        val now = Instant.parse("2026-03-10T00:00:00Z")
+        val fresh = now.minusSeconds(2 * 3600)
+        val oldStored = now.minusSeconds(10 * 24 * 3600).toString()
+        // Probe answered: its timestamp is the truth, stored is replaced.
+        assertEquals(2L, effectiveStaleHours(fresh, oldStored, now))
+        // Probe empty (stall older than the probe window, or a transient read
+        // failure): the stored stamp keeps the stall ageing and nudging
+        // instead of freezing silent (#672 review).
+        assertEquals(240L, effectiveStaleHours(null, oldStored, now))
+        // Neither: fresh install, or an account that never logs steps — no
+        // baseline, so nothing to call stale.
+        assertEquals(null, effectiveStaleHours(null, "", now))
+        assertEquals(null, effectiveStaleHours(null, "not a timestamp", now))
+    }
+
+    @Test
     fun `the nudge waits for the threshold and then fires once a day`() {
         val today = "2026-03-10"
         assertFalse(shouldWarnStale(WATCH_STALE_HOURS - 1, "", today))

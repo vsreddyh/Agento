@@ -162,12 +162,16 @@ class HealthConnectManager(context: Context) {
 
     /**
      * Start time of the newest step record in the last [days] days, or null
-     * when Health Connect has no steps at all. This is the watch-freshness
-     * signal (#672): it answers "when did the watch last actually deliver
-     * data?" instead of the sync card's "when did Agento last POST?", which
-     * keeps saying "synced 12 minutes ago" while every day is empty.
+     * when Health Connect has no steps in the window. This is the
+     * watch-freshness signal (#672): it answers "when did the watch last
+     * actually deliver data?" instead of the sync card's "when did Agento
+     * last POST?", which keeps saying "synced 12 minutes ago" while every
+     * day is empty. The window matches the first-install backfill so a
+     * returning watch is still inside it; a stall older than that leans on
+     * the stored `watch_data_at` instead (see [effectiveStaleHours]), so the
+     * nudge never freezes silent just because the probe came back empty.
      */
-    suspend fun newestStepAt(days: Int = 7): Instant? {
+    suspend fun newestStepAt(days: Int = 30): Instant? {
         val c = client ?: return null
         return withContext(Dispatchers.IO) {
             val now = Instant.now()

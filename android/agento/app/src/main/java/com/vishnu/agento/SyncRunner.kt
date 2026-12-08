@@ -69,11 +69,12 @@ object SyncRunner {
         return try {
             val manager = HealthConnectManager(context)
             val result = syncOnce(context, manager)
-            // Freshness is read on every successful run: the probe answers
-            // "when did the watch last deliver?", which the sync card's
-            // "last sync" timestamp cannot — it keeps reading "12 minutes
-            // ago" while every day is empty.
-            if (result.success) recordFreshness(context, manager)
+            // Freshness runs whatever the POST did (#672 review): the probe
+            // answers "when did the watch last deliver?", which stays worth
+            // knowing when the server is unreachable or rejects the batch —
+            // exactly when "stalled vs quiet" matters most. Readability is
+            // gated inside [recordFreshness], never here.
+            recordFreshness(context, manager)
             result
         } catch (e: Exception) {
             Log.e(TAG, "sync failed", e)
@@ -150,21 +151,44 @@ object SyncRunner {
      * newest step timestamp is read: the pref drives the "Watch data: N h
      * old" line the Health and Settings cards show, and the nudge is the
      * same fact said once, out loud, instead of being discovered weeks later.
+     *
+     * Runs whatever the POST did: a dead server must not silence the
+     * watch-stalled signal. But it does nothing without a readable Health
+     * Connect — no platform, or no grant, means the probe cannot answer, and
+     * a "stalled watch" nudge for a missing permission would prescribe the
+     * wrong fix. A probe failure is never a sync failure either: the payload
+     * path already reported, and a dead probe must not turn a green run red.
      */
     private suspend fun recordFreshness(context: Context, manager: HealthConnectManager) {
-        // A probe failure is not a sync failure: the payloads already landed,
-        // and a dead probe must not turn a green run red.
-        val newest = try {
+        if (!manager.available) return
+        val granted = try {
+            manager.grantedPermissions()
+        } catch (e: Exception) {
+            Log.w(TAG, "freshness grant check failed", e)
+            return
+        }
+        if (granted.intersect(HealthConnectManager.PERMISSIONS).isEmpty()) return
+        val prefs = context.getSharedPreferences(AgentoApp.PREFS_NAME, Context.MODE_PRIVATE)
+        // A fresh probe first: when Health Connect answers, its timestamp is
+        // the truth and the stored one is replaced.
+        val probe = try {
             manager.newestStepAt()
         } catch (e: Exception) {
             Log.w(TAG, "freshness probe failed", e)
-            return
+            null
         }
-        if (newest == null) return
-        val prefs = context.getSharedPreferences(AgentoApp.PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit { putString(KEY_WATCH_DATA_AT, newest.toString()) }
+        if (probe != null) {
+            prefs.edit { putString(KEY_WATCH_DATA_AT, probe.toString()) }
+        }
+        // When the probe is empty — no steps inside its window, or a transient
+        // read failure — fall back to the stored timestamp (#672 review): a
+        // stall older than the probe window must keep ageing and keep nudging
+        // instead of freezing silent. With neither, there is no baseline yet
+        // (fresh install, or a user who never logs steps), so there is
+        // nothing to call stale.
         val now = Instant.now()
-        val hours = staleHours(newest, now)
+        val hours = effectiveStaleHours(probe, prefs.getString(KEY_WATCH_DATA_AT, "").orEmpty(), now)
+            ?: return
         val today = now.atZone(IST).toLocalDate().toString()
         val warned = prefs.getString(KEY_WATCH_STALE_WARNED, "").orEmpty()
         if (!shouldWarnStale(hours, warned, today)) return
@@ -185,9 +209,22 @@ internal fun staleHours(newest: Instant, now: Instant): Long =
     Duration.between(newest, now).toHours().coerceAtLeast(0)
 
 /**
+ * Staleness in whole hours from the best timestamp available (#672 review):
+ * the live probe when Health Connect answered, else the stored
+ * `watch_data_at` from the last answering run. Null when neither exists —
+ * a fresh install, or an account that never logs steps, has no baseline to
+ * call stale. Pure so the fallback — the half of the nudge that keeps
+ * stalls older than the probe window ageing — is testable without a device.
+ */
+internal fun effectiveStaleHours(probe: Instant?, storedIso: String, now: Instant): Long? {
+    val at = probe ?: runCatching { Instant.parse(storedIso) }.getOrNull() ?: return null
+    return staleHours(at, now)
+}
+
+/**
  * One-line freshness readout for the Health and Settings cards (#672), or
- * "" when nothing has been recorded yet. Blunt on purpose: past two days a
- * count of days reads better than "61 hours", and the " — stalled" tail is
+ * "" when nothing has been recorded yet. Blunt on purpose: past a day a
+ * count of days reads better than "30 hours", and the " — stalled" tail is
  * the same threshold that posts the nudge, so the card and the notification
  * can never disagree about whether the watch is late.
  */
