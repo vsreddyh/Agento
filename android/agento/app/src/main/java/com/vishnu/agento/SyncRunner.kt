@@ -235,7 +235,7 @@ object SyncRunner {
      * needs the full grant: a Steps-only run is grant-blocked and can
      * refill nothing, so the permissions hint owns the next step — while
      * the staleness pref still updates, since the line stays truthful
-     * regardless. Same for a client-config POST abort (401/403/404):
+     * regardless. Same for a client-config POST abort (401/403/404/405):
      * refill is impossible until Settings → Connection is fixed, so the
      * nudge stays silent there too — while transport/5xx still nudge,
      * since refill resumes when the server recovers. A probe failure is
@@ -298,7 +298,7 @@ object SyncRunner {
         // impossible until Settings → Connection is fixed — nudging "open
         // MI Fitness" would prescribe the wrong fix, like the unconfigured
         // case. Transport/5xx fall through and still nudge.
-        if (!result.success && result.statusCode in setOf(401, 403, 404)) return
+        if (!result.success && result.statusCode in setOf(401, 403, 404, 405)) return
         prefs.edit { putString(KEY_WATCH_STALE_WARNED, today) }
         SyncNotifications.notifyWatchStale(context, hours)
     }
