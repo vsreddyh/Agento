@@ -35,7 +35,7 @@ class SyncClient(context: Context) {
 
     /** Single app password (the sync bearer token). */
     fun password(): String = ServerEndpoint.password(prefs)
-    /** Marks the one-time historical backfill done so later runs send today-only payloads. */
+    /** Marks the one-time historical backfill done so later runs send the rolling window. */
     fun markFirstSyncDone() {
         prefs.edit {
             putBoolean("first_sync_done", true)

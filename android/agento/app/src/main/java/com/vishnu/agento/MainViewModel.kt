@@ -29,9 +29,12 @@ data class UiState(
     val backupBusy: Boolean = false,
     val lastResult: String = "",
     val lastSyncAt: String = "",
-    /** Newest Health Connect step record seen by the last successful sync
+    /** Newest Health Connect step record seen by the last readable run
      * (#672): the watch's freshness, as opposed to [lastSyncAt], which only
-     * says when Agento last managed to POST. */
+     * says when Agento last managed to POST. Freshness is recorded whenever
+     * Health Connect is readable, even if the server upload failed — after
+     * an offline/401 run with a live watch, this advances while last-sync
+     * does not, which is the intended signal. */
     val watchDataAt: String = "",
 )
 
