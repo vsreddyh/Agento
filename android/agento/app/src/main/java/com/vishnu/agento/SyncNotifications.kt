@@ -53,4 +53,52 @@ object SyncNotifications {
             ForegroundInfo(NOTIFICATION_ID, notification)
         }
     }
+
+    /** Its own channel, not the sync one: the sync channel is IMPORTANCE_LOW
+     * for the ongoing "Syncing…" card, and a nudge that never surfaces above
+     * the shade is the failure it exists to prevent (#672). Once a day at
+     * most — [SyncRunner] owns that gate. */
+    private const val STALE_CHANNEL_ID = "health_watch_stale"
+    private const val STALE_NOTIFICATION_ID = 4243
+
+    /**
+     * Posts the "watch has gone quiet" nudge (#672). Best-effort: a missing
+     * notification permission (API 33+) or a vendor manager that refuses the
+     * post must never fail the sync that just succeeded, so everything here
+     * is swallowed into a log line.
+     */
+    fun notifyWatchStale(context: Context, hours: Long) {
+        try {
+            val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            if (nm.getNotificationChannel(STALE_CHANNEL_ID) == null) {
+                nm.createNotificationChannel(
+                    NotificationChannel(
+                        STALE_CHANNEL_ID,
+                        context.getString(R.string.watch_stale_channel),
+                        NotificationManager.IMPORTANCE_DEFAULT,
+                    ).apply {
+                        description = context.getString(R.string.watch_stale_channel_desc)
+                    },
+                )
+            }
+            val open = android.app.PendingIntent.getActivity(
+                context,
+                0,
+                android.content.Intent(context, MainActivity::class.java),
+                android.app.PendingIntent.FLAG_UPDATE_CURRENT or
+                    android.app.PendingIntent.FLAG_IMMUTABLE,
+            )
+            val notification = NotificationCompat.Builder(context, STALE_CHANNEL_ID)
+                .setContentTitle(context.getString(R.string.watch_stale_title))
+                .setContentText(context.getString(R.string.watch_stale_text, hours))
+                .setSmallIcon(android.R.drawable.stat_notify_error)
+                .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .build()
+            nm.notify(STALE_NOTIFICATION_ID, notification)
+        } catch (e: Exception) {
+            Log.w(TAG, "stale-watch notification failed", e)
+        }
+    }
 }

@@ -2,9 +2,12 @@ package com.vishnu.agento
 
 import android.content.Context
 import android.util.Log
+import androidx.core.content.edit
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import java.time.Duration
+import java.time.Instant
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Unavailable-platform wording (#435): top-level and pure so a JVM test
@@ -27,7 +30,33 @@ internal const val HEALTH_CONNECT_UPDATE_REQUIRED_MESSAGE =
 internal const val HEALTH_CONNECT_TRANSIENT_MESSAGE =
     "Health Connect isn't responding — try again"
 
-/** Single-flight orchestrator: backfills history once, then sends today-only payloads. */
+/**
+ * How many days every routine sync re-reads (#672). Health Connect's writer
+ * is the watch's phone app, which flushes late — a day or two is normal —
+ * and a today-only read turns every late flush into a permanent hole. Three
+ * days covers a weekend of lag at the cost of a handful of small aggregates
+ * per run; nothing older is worth it, because Health Connect itself only
+ * keeps a bounded history and the first-install backfill already seeds it.
+ */
+internal const val SYNC_LOOKBACK_DAYS = 3
+
+/**
+ * Age past which the newest step record means the watch has stopped
+ * delivering (#672). Twelve hours is a normal night plus a morning; beyond
+ * that, a working watch has stepped at *some* point, so silence is the
+ * pipeline being broken, not a quiet day.
+ */
+internal const val WATCH_STALE_HOURS = 12L
+
+/** Bookkeeping pref: start time of the newest step record seen, ISO instant. */
+internal const val KEY_WATCH_DATA_AT = "watch_data_at"
+
+/** Bookkeeping pref: IST date the stale-watch nudge last posted, so the
+ * alarm is once a day rather than once an hour. */
+internal const val KEY_WATCH_STALE_WARNED = "watch_stale_warned"
+
+/** Single-flight orchestrator: backfills history once, then sends a rolling
+ * multi-day window on every run. */
 object SyncRunner {
     private const val TAG = "SyncRunner"
     private val inFlight = AtomicBoolean(false)
@@ -39,42 +68,13 @@ object SyncRunner {
         }
         return try {
             val manager = HealthConnectManager(context)
-            // Absent platform first (#435): without this the null client
-            // answers an empty permission set, and the sync reports "not
-            // granted" — a permissions story for a device that has no
-            // Health Connect at all. Never post an empty payload either:
-            // that would look like a day with no data. The message follows
-            // the SDK status the settings card gates on (#435 review): an
-            // outdated provider names its fix, and an AVAILABLE platform
-            // with a dead client reads as transient ("try again"), not as
-            // a device state — the settings section offers the same retry
-            // for that state instead of a permission grant.
-            if (!manager.available) {
-                val message = when (HealthConnectManager.availabilityStatus(context)) {
-                    HealthConnectAvailability.UPDATE_REQUIRED ->
-                        HEALTH_CONNECT_UPDATE_REQUIRED_MESSAGE
-                    HealthConnectAvailability.AVAILABLE ->
-                        HEALTH_CONNECT_TRANSIENT_MESSAGE
-                    else -> HEALTH_CONNECT_UNAVAILABLE_MESSAGE
-                }
-                SyncResult(false, null, message)
-            } else {
-                val granted = manager.grantedPermissions()
-                if (granted.intersect(HealthConnectManager.PERMISSIONS).isEmpty()) {
-                    SyncResult(false, null, "Health Connect permissions not granted")
-                } else {
-                    val client = SyncClient(context)
-                    val prefs = context.getSharedPreferences(
-                        AgentoApp.PREFS_NAME, Context.MODE_PRIVATE,
-                    )
-                    val firstSyncDone = prefs.getBoolean("first_sync_done", false)
-                    if (!firstSyncDone) {
-                        backfill(client, manager)
-                    } else {
-                        client.post(manager.collectToday())
-                    }
-                }
-            }
+            val result = syncOnce(context, manager)
+            // Freshness is read on every successful run: the probe answers
+            // "when did the watch last deliver?", which the sync card's
+            // "last sync" timestamp cannot — it keeps reading "12 minutes
+            // ago" while every day is empty.
+            if (result.success) recordFreshness(context, manager)
+            result
         } catch (e: Exception) {
             Log.e(TAG, "sync failed", e)
             SyncResult(false, null, e.message ?: e.javaClass.simpleName)
@@ -83,20 +83,93 @@ object SyncRunner {
         }
     }
 
+    /** One collect-and-post pass; provider/config refusals come back as failed results, never exceptions. */
+    private suspend fun syncOnce(context: Context, manager: HealthConnectManager): SyncResult {
+        // Absent platform first (#435): without this the null client
+        // answers an empty permission set, and the sync reports "not
+        // granted" — a permissions story for a device that has no Health
+        // Connect at all. Never post an empty payload either: that would
+        // look like a day with no data. The message follows the SDK status
+        // the settings card gates on (#435 review): an outdated provider
+        // names its fix, and an AVAILABLE platform with a dead client reads
+        // as transient ("try again"), not as a device state — the settings
+        // section offers the same retry for that state instead of a
+        // permission grant.
+        if (!manager.available) {
+            val message = when (HealthConnectManager.availabilityStatus(context)) {
+                HealthConnectAvailability.UPDATE_REQUIRED ->
+                    HEALTH_CONNECT_UPDATE_REQUIRED_MESSAGE
+                HealthConnectAvailability.AVAILABLE ->
+                    HEALTH_CONNECT_TRANSIENT_MESSAGE
+                else -> HEALTH_CONNECT_UNAVAILABLE_MESSAGE
+            }
+            return SyncResult(false, null, message)
+        }
+        val granted = manager.grantedPermissions()
+        if (granted.intersect(HealthConnectManager.PERMISSIONS).isEmpty()) {
+            return SyncResult(false, null, "Health Connect permissions not granted")
+        }
+        val client = SyncClient(context)
+        val prefs = context.getSharedPreferences(
+            AgentoApp.PREFS_NAME, Context.MODE_PRIVATE,
+        )
+        val firstSyncDone = prefs.getBoolean("first_sync_done", false)
+        if (!firstSyncDone) {
+            return backfill(client, manager)
+        }
+        // A rolling window, not today-only (#672): re-reading the newest few
+        // days every run is what lets a late Health Connect write heal
+        // instead of disappearing.
+        return send(client, manager.collectDays(SYNC_LOOKBACK_DAYS))
+    }
+
     /** Uploads each backfill day in order; aborts on first failure so the retry resumes incomplete history. */
     private suspend fun backfill(client: SyncClient, manager: HealthConnectManager): SyncResult {
-        val payloads = manager.collectBackfill()
-        if (payloads.isEmpty()) {
-            client.markFirstSyncDone()
-            return SyncResult(true, null, "no historical data to backfill")
-        }
+        val result = send(client, manager.collectDays(30))
+        // The flag lands only after every day posted, so a run that dies
+        // mid-history starts the backfill again instead of silently falling
+        // through to the 3-day window with a month missing.
+        if (result.success) client.markFirstSyncDone()
+        return result
+    }
+
+    /** Posts payloads oldest-first; aborts on the first failure so the next run retries the rest. */
+    private suspend fun send(client: SyncClient, payloads: List<HealthSyncPayload>): SyncResult {
+        if (payloads.isEmpty()) return SyncResult(true, null, "no health data in the window")
         var last: SyncResult = SyncResult(true, null, "")
         for (p in payloads) {
             last = client.post(p)
             if (!last.success) return last
         }
-        client.markFirstSyncDone()
         return last
+    }
+
+    /**
+     * Records how fresh the watch data is and nudges once a day when it has
+     * gone quiet (#672). Both live here because this is the one place the
+     * newest step timestamp is read: the pref drives the "Watch data: N h
+     * old" line the Health and Settings cards show, and the nudge is the
+     * same fact said once, out loud, instead of being discovered weeks later.
+     */
+    private suspend fun recordFreshness(context: Context, manager: HealthConnectManager) {
+        // A probe failure is not a sync failure: the payloads already landed,
+        // and a dead probe must not turn a green run red.
+        val newest = try {
+            manager.newestStepAt()
+        } catch (e: Exception) {
+            Log.w(TAG, "freshness probe failed", e)
+            return
+        }
+        if (newest == null) return
+        val prefs = context.getSharedPreferences(AgentoApp.PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit { putString(KEY_WATCH_DATA_AT, newest.toString()) }
+        val now = Instant.now()
+        val hours = staleHours(newest, now)
+        val today = now.atZone(IST).toLocalDate().toString()
+        val warned = prefs.getString(KEY_WATCH_STALE_WARNED, "").orEmpty()
+        if (!shouldWarnStale(hours, warned, today)) return
+        prefs.edit { putString(KEY_WATCH_STALE_WARNED, today) }
+        SyncNotifications.notifyWatchStale(context, hours)
     }
 
     /** Fire-and-forget entry point for Service/Worker callbacks; result is delivered via onDone. */
@@ -106,3 +179,38 @@ object SyncRunner {
         }
     }
 }
+
+/** Whole hours since [newest], floored at 0 (a future-dated record reads as fresh). */
+internal fun staleHours(newest: Instant, now: Instant): Long =
+    Duration.between(newest, now).toHours().coerceAtLeast(0)
+
+/**
+ * One-line freshness readout for the Health and Settings cards (#672), or
+ * "" when nothing has been recorded yet. Blunt on purpose: past two days a
+ * count of days reads better than "61 hours", and the " — stalled" tail is
+ * the same threshold that posts the nudge, so the card and the notification
+ * can never disagree about whether the watch is late.
+ */
+internal fun watchFreshnessLine(iso: String, now: Instant): String {
+    val at = runCatching { Instant.parse(iso) }.getOrNull() ?: return ""
+    val hours = staleHours(at, now)
+    val days = hours / 24
+    val age = when {
+        hours < 1 -> "just now"
+        hours == 1L -> "1 hour old"
+        hours < 48 -> "$hours hours old"
+        days == 1L -> "1 day old"
+        else -> "$days days old"
+    }
+    val stalled = if (hours >= WATCH_STALE_HOURS) " — stalled" else ""
+    return "Watch data: $age$stalled"
+}
+
+/**
+ * Whether the stale-watch nudge is due: old enough to be a stall, and not
+ * already posted today (IST). One per day, deliberately — a nudge that
+ * repeats every hourly tick is noise you learn to ignore, and the failure it
+ * reports does not change between ticks.
+ */
+internal fun shouldWarnStale(hours: Long, lastWarnDay: String, todayIst: String): Boolean =
+    hours >= WATCH_STALE_HOURS && lastWarnDay != todayIst

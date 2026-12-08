@@ -29,6 +29,10 @@ data class UiState(
     val backupBusy: Boolean = false,
     val lastResult: String = "",
     val lastSyncAt: String = "",
+    /** Newest Health Connect step record seen by the last successful sync
+     * (#672): the watch's freshness, as opposed to [lastSyncAt], which only
+     * says when Agento last managed to POST. */
+    val watchDataAt: String = "",
 )
 
 /** Owns health-sync config and status for the thin phone client. */
@@ -72,6 +76,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             serverUrl = ServerEndpoint.base(prefs),
             password = ServerEndpoint.password(prefs),
             lastSyncAt = prefs.getString("last_sync_at", "") ?: "",
+            watchDataAt = prefs.getString(KEY_WATCH_DATA_AT, "") ?: "",
         )
         val availability = HealthConnectManager.availabilityStatus(getApplication())
         _state.value = _state.value.copy(
@@ -145,7 +150,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _state.value = _state.value.copy(
                 syncing = false,
                 lastResult = if (result.success) {
-                    "OK (${result.statusCode}) — ${result.message.take(80)}"
+                    successRecord(result.statusCode, result.message)
                 } else {
                     "FAILED — ${result.message}"
                 },
@@ -153,6 +158,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             refresh()
         }
     }
+}
+
+/**
+ * The sync card's success record (#672): the status when a POST produced
+ * one, and a bare "OK" when the run posted nothing at all — a rolling window
+ * with no data in it never reaches the server, and "OK (null) — …" reads
+ * like a bug rather than the empty pipeline it is reporting.
+ */
+internal fun successRecord(statusCode: Int?, message: String): String {
+    val stamp = statusCode?.let { "OK ($it)" } ?: "OK"
+    return "$stamp — ${message.take(80)}"
 }
 
 /**

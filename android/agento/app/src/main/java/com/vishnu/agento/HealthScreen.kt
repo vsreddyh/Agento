@@ -152,6 +152,18 @@ internal fun HealthScreen(
                         MiuixText("Last sync ${formatSyncTime(sync.lastSyncAt)}")
                     else -> MiuixText("Never synced on this device.")
                 }
+                // Watch freshness (#672): "last sync" answers whether Agento
+                // managed to POST; this answers whether the watch delivered
+                // anything worth posting. Without it a stalled watch reads
+                // as a perfectly healthy sync.
+                watchFreshnessLine(sync.watchDataAt, java.time.Instant.now()).takeIf { it.isNotEmpty() }
+                    ?.let { line ->
+                        MiuixText(
+                            line,
+                            style = MiuixTheme.textStyles.footnote2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
                 val syncFailure = syncFailureOf(sync.lastResult)
                 if (syncFailure.isNotEmpty()) {
                     // Failures ride ErrorCard like Settings (prefix stripped,

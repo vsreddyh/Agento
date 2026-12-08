@@ -21,6 +21,10 @@
     <string name="project_snooze_moved">Snooze ended \u2014 moved to Ongoing</string>
     <string name="channel_name">Health Sync</string>
     <string name="channel_desc">Hourly health data sync to your bot</string>
+    <string name="watch_stale_channel">Watch data stalled</string>
+    <string name="watch_stale_channel_desc">A daily nudge when the watch\u2019s app has stopped delivering steps to Health Connect</string>
+    <string name="watch_stale_title">Watch data is stale</string>
+    <string name="watch_stale_text">No new steps for %1$d hours \u2014 open MI Fitness to sync the watch, then Agento catches up on its own.</string>
     <string name="sync_notif_title">Syncing health data…</string>
     <string name="sync_notif_text">Steps, calories, sleep, workouts</string>
 </resources>

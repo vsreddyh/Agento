@@ -8,6 +8,22 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [11.1.0]
+- **Health sync heals its own gaps, and warns you when the watch stalls
+  (#672).** Every sync now re-reads the last three days instead of only
+  today, so a watch app that flushes late — MI Fitness does, by a day or
+  two — lands in a later run instead of being skipped forever. Days are read
+  on IST calendar days, matching how the server stores them; steps taken
+  before 05:30 IST used to be filed under the previous day.
+- **"Watch data" line and a once-a-day stall nudge.** Health and Settings →
+  Health sync now show how old the newest step reading is, and once it is
+  past 12 hours you get one notification per day telling you to open MI
+  Fitness. A silent pipeline no longer looks like a quiet day.
+- **Settings → Health sync: Background reliability.** Shows whether Agento
+  is battery-optimized (so the hourly sync can be deferred) and opens the
+  system list to exempt it. MI Fitness needs the same exemption from
+  Xiaomi's own battery settings.
+
 ## [11.0.0]
 - **Reminders: no more noisy alerts.**
   Posted notifications no longer carry the "inexact alarm" warning — the
