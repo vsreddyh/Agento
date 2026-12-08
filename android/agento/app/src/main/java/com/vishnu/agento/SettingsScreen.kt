@@ -611,8 +611,8 @@ internal fun SettingsScreen(
                         if (state.lastSyncAt.isNotEmpty()) {
                             HintLine("Last sync: ${formatSyncTime(state.lastSyncAt)}")
                         }
-                        // Watch freshness (#672): last-sync says the POST
-                        // worked; this says whether the watch gave it
+                        // Watch freshness (#672): last-sync says rows landed;
+                        // this says whether the watch gave it
                         // anything. The stalled case is what used to surface
                         // weeks later as a silent hole in the ledger.
                         watchFreshnessLine(state.watchDataAt, java.time.Instant.now())

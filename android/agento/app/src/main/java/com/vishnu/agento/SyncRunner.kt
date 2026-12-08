@@ -73,8 +73,9 @@ object SyncRunner {
             // answers "when did the watch last deliver?", which stays worth
             // knowing when the server is unreachable or rejects the batch —
             // exactly when "stalled vs quiet" matters most. Readability is
-            // gated inside [recordFreshness], never here.
-            recordFreshness(context, manager)
+            // gated inside [recordFreshness], never here — including the
+            // POST result itself, so a client-config abort stays silent.
+            recordFreshness(context, manager, result)
             result
         } catch (e: Exception) {
             Log.e(TAG, "sync failed", e)
@@ -136,8 +137,9 @@ object SyncRunner {
         // or been refused: a refused day's 400/422 is deterministic, so
         // holding the whole backfill open for it would retry the same
         // refusal forever instead of progressing — and a refused day that
-        // falls outside the later 3-day window is not retried. An aborted
-        // run (transport/5xx) leaves the flag down for a full retry.
+        // falls outside the later 3-day window is not retried. Any abort
+        // (transport, 5xx or non-skippable 4xx) leaves the flag down for a
+        // full retry.
         if (result.success) client.markFirstSyncDone()
         return result
     }
@@ -157,7 +159,7 @@ object SyncRunner {
      * Success means the window is fully attempted: every day landed, or
      * the misses were deterministic refusals (named in the message — total
      * refusal included, so an all-refused backfill still marks done);
-     * an abort (transport/5xx) reports the failure.
+     * any abort (transport, 5xx or non-skippable 4xx) reports the failure.
      */
     private suspend fun send(client: SyncClient, payloads: List<HealthSyncPayload>): SyncResult {
         if (payloads.isEmpty()) return SyncResult(true, null, "no health data in the window")
@@ -233,13 +235,16 @@ object SyncRunner {
      * needs the full grant: a Steps-only run is grant-blocked and can
      * refill nothing, so the permissions hint owns the next step — while
      * the staleness pref still updates, since the line stays truthful
-     * regardless. A probe failure is
+     * regardless. Same for a client-config POST abort (401/403/404):
+     * refill is impossible until Settings → Connection is fixed, so the
+     * nudge stays silent there too — while transport/5xx still nudge,
+     * since refill resumes when the server recovers. A probe failure is
      * never a sync failure either: the payload path already reported, and a
      * dead probe must not turn a green run red — nor nudge, since an error
      * is not an empty: only a genuine empty probe falls back to the stored
      * stamp.
      */
-    private suspend fun recordFreshness(context: Context, manager: HealthConnectManager) {
+    private suspend fun recordFreshness(context: Context, manager: HealthConnectManager, result: SyncResult) {
         if (!manager.available) return
         val granted = try {
             manager.grantedPermissions()
@@ -289,6 +294,11 @@ object SyncRunner {
         if (!HealthConnectManager.hasFullGrant(granted)) return
         if (ServerEndpoint.base(prefs).isEmpty()) return
         if (BehaviourSettings.syncPaused(context)) return
+        // Client-config abort (round 17): 401/403/404 means refill is
+        // impossible until Settings → Connection is fixed — nudging "open
+        // MI Fitness" would prescribe the wrong fix, like the unconfigured
+        // case. Transport/5xx fall through and still nudge.
+        if (!result.success && result.statusCode in setOf(401, 403, 404)) return
         prefs.edit { putString(KEY_WATCH_STALE_WARNED, today) }
         SyncNotifications.notifyWatchStale(context, hours)
     }
