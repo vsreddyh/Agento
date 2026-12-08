@@ -166,7 +166,7 @@ object SyncRunner {
                 continue
             }
             val code = r.statusCode
-            if (isSkippableRefusal(code)) {
+            if (code != null && isSkippableRefusal(code)) {
                 refused.add(code)
                 continue
             }
@@ -326,7 +326,8 @@ internal fun shouldWarnStale(hours: Long, lastWarnDay: String, todayIst: String)
  * (#672 review): a 4xx for the same payload recurs on retry, so aborting
  * would head-of-line block every newer day behind one poison oldest day.
  * Transport failures (null) and 5xx abort the run instead — continuing
- * would just burn the window.
+ * would just burn the window. Null stays outside: callers check it first
+ * so the smart cast holds at the call site.
  */
-internal fun isSkippableRefusal(statusCode: Int?): Boolean =
-    statusCode != null && statusCode in 400..499
+internal fun isSkippableRefusal(statusCode: Int): Boolean =
+    statusCode in 400..499
