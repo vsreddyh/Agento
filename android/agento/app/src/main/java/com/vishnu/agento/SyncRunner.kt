@@ -198,7 +198,7 @@ internal fun watchFreshnessLine(iso: String, now: Instant): String {
     val age = when {
         hours < 1 -> "just now"
         hours == 1L -> "1 hour old"
-        hours < 48 -> "$hours hours old"
+        hours < 24 -> "$hours hours old"
         days == 1L -> "1 day old"
         else -> "$days days old"
     }
