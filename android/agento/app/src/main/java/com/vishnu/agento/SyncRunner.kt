@@ -281,11 +281,14 @@ object SyncRunner {
         val today = now.atZone(IST).toLocalDate().toString()
         val warned = prefs.getString(KEY_WATCH_STALE_WARNED, "").orEmpty()
         if (!shouldWarnStale(hours, warned, today)) return
-        // Grant-blocked sync can't refill anything: the permissions hint
-        // owns the next step, so the MI Fitness nudge stays silent even
-        // with a stale watch (round 14). The staleness pref above still
-        // updates — the line stays truthful while the hint prescribes.
+        // Grant-blocked, unconfigured or paused runs can't refill: the
+        // permissions hint, Settings → Connection, or unpausing owns the
+        // next step, so the MI Fitness nudge stays silent even with a stale
+        // watch (round 14/16). The staleness pref above still updates — the
+        // line stays truthful while the blocker prescribes.
         if (!HealthConnectManager.hasFullGrant(granted)) return
+        if (ServerEndpoint.base(prefs).isEmpty()) return
+        if (BehaviourSettings.syncPaused(context)) return
         prefs.edit { putString(KEY_WATCH_STALE_WARNED, today) }
         SyncNotifications.notifyWatchStale(context, hours)
     }

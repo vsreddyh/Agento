@@ -155,8 +155,8 @@ internal fun HealthScreen(
                         MiuixText("Last sync ${formatSyncTime(sync.lastSyncAt)}")
                     else -> MiuixText("Never synced on this device.")
                 }
-                // Watch freshness (#672): "last sync" answers whether Agento
-                // managed to POST; this answers whether the watch delivered
+                // Watch freshness (#672): "last sync" answers when Agento
+                // last landed rows; this answers whether the watch delivered
                 // anything worth posting. Without it a stalled watch reads
                 // as a perfectly healthy sync.
                 watchFreshnessLine(sync.watchDataAt, java.time.Instant.now()).takeIf { it.isNotEmpty() }

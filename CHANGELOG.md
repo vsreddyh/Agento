@@ -19,8 +19,9 @@ see GitHub Releases for older notes.
 - **"Watch data" line and a once-a-day stall nudge.** Health and Settings →
   Health sync now show how old the newest step reading is, and once it is
   past 12 hours you get one notification per day telling you to open MI
-  Fitness — with all Health Connect permissions granted and Health Connect
-  answering, even if the server upload failed. A silent pipeline no longer looks like a quiet day. The
+  Fitness — with all Health Connect permissions granted, a server
+  configured, the schedule active and Health Connect answering, even if
+  the server upload failed. A silent pipeline no longer looks like a quiet day. The
   nudge covers the last 3 days of catch-up: a stall that outlasts the
   rolling window still leaves its oldest days missing.
 - **Settings → Health sync: Background reliability.** Shows whether Agento
