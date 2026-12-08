@@ -67,6 +67,13 @@ const changeWriteBudget = 5 * time.Second
 // (including rollover successors through the insert funnel) stay silent
 // until the batch's own bump lands.
 func (s *Store) bumpChanges(ctx context.Context) {
+	s.bumpChangesBy(ctx, 1)
+}
+
+// bumpChangesBy advances the marker by n in a single atomic $inc, so the
+// count for a multi-row commit lands together: two back-to-back $inc:1
+// calls can strand +1 if the process dies between them.
+func (s *Store) bumpChangesBy(ctx context.Context, n int) {
 	if ctx.Value(noBumpKey{}) != nil {
 		return
 	}
@@ -79,7 +86,7 @@ func (s *Store) bumpChanges(ctx context.Context) {
 	if _, err := s.db.Collection(changesCollection).UpdateOne(bumpCtx,
 		bson.M{"_id": changesDocID},
 		bson.M{
-			"$inc": bson.M{"revision": 1},
+			"$inc": bson.M{"revision": n},
 			"$set": bson.M{"at": primitive.NewDateTimeFromTime(time.Now().UTC())},
 		},
 		options.Update().SetUpsert(true),

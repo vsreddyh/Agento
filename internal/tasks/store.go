@@ -1125,6 +1125,15 @@ func (s *Store) completeInTx(ctx context.Context, verb string, core func(context
 	// rollover or a 500 ("completion aborted"). The batch path already
 	// suppresses per-op bumps this way (noBumpKey); singles do the same
 	// and bump once the commit has landed.
+	//
+	// The trade is explicit: the bump is no longer atomic WITH the commit,
+	// so a process crash in the window between commit return and bump (or a
+	// marker-write failure) can leave a committed write unmarked, and the
+	// next poll then skips a refresh it should have made. That window is a
+	// few microseconds in-process, versus the certain WriteConflict the
+	// in-txn bump produced under any rapid sequential load (seen in
+	// production logs). The ambiguous-commit case below is covered the
+	// other way: when the outcome is unknown, assume the write happened.
 	txErr := s.transact(ctx, func(sc context.Context) error {
 		d, n, r, det, err := core(noBump(sc))
 		if err != nil {
@@ -1147,18 +1156,58 @@ func (s *Store) completeInTx(ctx context.Context, verb string, core func(context
 			// the outcome — the detail is the part that says what to fix.
 			return nil, nil, "", "", fail("%s aborted: %s — fix the field and retry", verb, det)
 		}
+		if isCommitUncertain(txErr) {
+			// The commit MAY have landed (transact deliberately does not
+			// retry this case — re-running the body could apply the write
+			// twice): bump once so a committed write is never unmarked. If
+			// nothing actually committed, the extra bump only causes a
+			// redundant poller refresh — the harmless direction for a
+			// best-effort marker.
+			s.bumpChangesBy(markerCtx(), 1)
+		}
 		return nil, nil, "", "", txErr
 	}
 	// Committed: advance the marker outside any transaction, where the
-	// single-document $inc is atomic and never conflicts. Aborts bump
-	// nothing — nothing was written. A minted successor counts its own
-	// write (#178: TestChangeMarkerCountsRolloverSuccessor): the two
-	// bumps land back-to-back after the commit instead of inside it.
-	s.bumpChanges(ctx)
-	if next != nil {
-		s.bumpChanges(ctx)
-	}
+	// single-document $inc is atomic and never conflicts — one $inc by the
+	// number of rows committed, so the count stays exact even if the process
+	// dies right after. A minted successor counts its own write (#178:
+	// TestChangeMarkerCountsRolloverSuccessor).
+	s.bumpChangesBy(markerCtx(), bumpCount(next))
 	return done, next, reason, detail, nil
+}
+
+// bumpCount is the number of rows a committed single completion/skip wrote:
+// the task itself, plus its rollover successor when one was minted.
+func bumpCount(next map[string]any) int {
+	if next != nil {
+		return 2
+	}
+	return 1
+}
+
+// markerCtx is a clean context for post-commit marker bumps. completeInTx
+// wraps its transaction body in noBump, and context values cannot be
+// removed — so the post-commit bump must not reuse the caller's ctx
+// verbatim, or a future caller that enters already-flagged would silently
+// bump nothing on success. A fresh background context is enough: the bump
+// carries its own 5s budget (changeWriteBudget) and no request state.
+func markerCtx() context.Context {
+	return context.Background()
+}
+
+// isCommitUncertain reports an ambiguous transaction outcome: the commit may
+// have landed and transact deliberately does not retry (re-running the body
+// could apply the write twice). Callers must assume the write happened.
+func isCommitUncertain(err error) bool {
+	var cmdErr mongoDrv.CommandError
+	if errors.As(err, &cmdErr) {
+		for _, l := range cmdErr.Labels {
+			if l == "UnknownTransactionCommitResult" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // CompleteDetail is Complete plus the FIELD-SPECIFIC reason a rollover failed, e.g.
