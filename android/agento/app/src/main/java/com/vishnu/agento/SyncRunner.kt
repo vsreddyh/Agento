@@ -129,7 +129,7 @@ object SyncRunner {
         return send(client, manager.collectDays(SYNC_LOOKBACK_DAYS))
     }
 
-    /** Uploads the backfill window in order; only full success flips the flag. */
+    /** Uploads the backfill window in order; the flag lands once the window is fully attempted. */
     private suspend fun backfill(client: SyncClient, manager: HealthConnectManager): SyncResult {
         val result = send(client, manager.collectDays(30))
         // The flag lands once every day the window holds has either posted
@@ -199,11 +199,12 @@ object SyncRunner {
                 r.statusCode,
                 "${r.message} (${progressPhrase()} before the abort; " +
                     "next run retries the window from the oldest)",
+                landed = landedDays + landedCarriers,
             )
         }
         if (landedDays + landedCarriers == 0 && refused.isEmpty()) return last
         // Clean run: every payload landed, last one carries the result.
-        if (refused.isEmpty()) return last
+        if (refused.isEmpty()) return last.copy(landed = landedDays + landedCarriers)
         // Every miss was a deterministic refusal: the window is fully
         // attempted, so this is success-with-note, not failure — otherwise
         // an all-refused backfill would wedge itself open retrying the
@@ -214,7 +215,7 @@ object SyncRunner {
             refused.distinct().sorted().joinToString { "HTTP $it" }
         })"
         val message = if (okMessage.isBlank()) note else "$okMessage — $note"
-        return SyncResult(true, lastSuccess?.statusCode, message)
+        return SyncResult(true, lastSuccess?.statusCode, message, landed = landedDays + landedCarriers)
     }
 
     /**

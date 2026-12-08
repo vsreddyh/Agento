@@ -94,9 +94,10 @@ class SyncWindowTest {
         val oldStored = now.minusSeconds(10 * 24 * 3600).toString()
         // Probe answered: its timestamp is the truth, stored is replaced.
         assertEquals(2L, effectiveStaleHours(fresh, oldStored, now))
-        // Probe empty (stall older than the probe window, or a transient read
-        // failure): the stored stamp keeps the stall ageing and nudging
-        // instead of freezing silent (#672 review).
+        // Probe empty (a stall older than the probe window): the stored
+        // stamp keeps the stall ageing and nudging. A failed probe is a
+        // different case — an error is not an empty, so the caller returns
+        // early with no update and no nudge (#672 review).
         assertEquals(240L, effectiveStaleHours(null, oldStored, now))
         // Neither: fresh install, or an account that never logs steps — no
         // baseline, so nothing to call stale.
