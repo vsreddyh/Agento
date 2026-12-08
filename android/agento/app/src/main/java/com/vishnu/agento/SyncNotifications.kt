@@ -64,10 +64,21 @@ object SyncNotifications {
     /**
      * Posts the "watch has gone quiet" nudge (#672). Best-effort: a missing
      * notification permission (API 33+) or a vendor manager that refuses the
-     * post must never fail the sync that just succeeded, so everything here
-     * is swallowed into a log line.
+     * post must never fail the sync run — success or failure — so everything
+     * here is swallowed into a log line.
      */
     fun notifyWatchStale(context: Context, hours: Long) {
+        notifyWatchStale(context, staleAge(hours))
+    }
+
+    /**
+     * Same nudge with a preformatted age (tests + previews); the [Long]
+     * overload is the production path. The age mirrors the card's
+     * [staleAge] wording — "the same fact said once, out loud" only holds
+     * when both sides render the same units, so a 10-day stall reads "10
+     * days old" here, never "240 hours".
+     */
+    internal fun notifyWatchStale(context: Context, age: String) {
         try {
             val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             if (nm.getNotificationChannel(STALE_CHANNEL_ID) == null) {
@@ -90,7 +101,7 @@ object SyncNotifications {
             )
             val notification = NotificationCompat.Builder(context, STALE_CHANNEL_ID)
                 .setContentTitle(context.getString(R.string.watch_stale_title))
-                .setContentText(context.getString(R.string.watch_stale_text, hours))
+                .setContentText(context.getString(R.string.watch_stale_text, age))
                 .setSmallIcon(android.R.drawable.stat_notify_error)
                 .setPriority(NotificationCompat.PRIORITY_DEFAULT)
                 .setAutoCancel(true)

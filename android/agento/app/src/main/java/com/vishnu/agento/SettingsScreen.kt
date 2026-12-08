@@ -569,7 +569,9 @@ internal fun SettingsScreen(
                             title = "Background reliability",
                             subtitle = "Android can defer or skip a background sync while the phone sleeps, " +
                                 "and Xiaomi's own battery saver can do it far more aggressively. " +
-                                "Unrestricted battery keeps the schedule — MI Fitness needs the same exemption.",
+                                "Unrestricted battery keeps Agento's schedule — the button below fixes " +
+                                "Agento only; MI Fitness needs the same exemption separately from " +
+                                "Xiaomi's own battery settings.",
                         ) {
                             HintLine(
                                 if (batteryExempt) {
@@ -597,7 +599,7 @@ internal fun SettingsScreen(
                                 },
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
-                                MiuixText("Open battery settings")
+                                MiuixText("Open Agento battery settings")
                             }
                         }
 

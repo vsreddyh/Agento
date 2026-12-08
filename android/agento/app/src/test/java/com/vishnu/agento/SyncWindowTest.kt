@@ -127,6 +127,20 @@ class SyncWindowTest {
     }
 
     @Test
+    fun `the nudge and the card share one age wording`() {
+        // Round-6: the nudge used to interpolate raw hours ("240 hours")
+        // while the card read days ("10 days old") for the same stall.
+        // Both sides now render through staleAge, so the same fact reads
+        // the same out loud and on screen.
+        assertEquals("12 hours old", staleAge(12))
+        assertEquals("23 hours old", staleAge(23))
+        assertEquals("1 day old", staleAge(24))
+        assertEquals("1 day old", staleAge(30))
+        assertEquals("10 days old", staleAge(240))
+        assertEquals("30 days old", staleAge(720))
+    }
+
+    @Test
     fun `the freshness line is blank when nothing was ever recorded`() {
         val now = Instant.parse("2026-03-10T00:00:00Z")
         assertEquals("", watchFreshnessLine("", now))

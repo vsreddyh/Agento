@@ -222,25 +222,36 @@ internal fun effectiveStaleHours(probe: Instant?, storedIso: String, now: Instan
 }
 
 /**
- * One-line freshness readout for the Health and Settings cards (#672), or
- * "" when nothing has been recorded yet. Blunt on purpose: past a day a
- * count of days reads better than "30 hours", and the " — stalled" tail is
- * the same threshold that posts the nudge, so the card and the notification
- * can never disagree about whether the watch is late.
+ * Blunt age wording shared by the cards and the stall nudge (#672 review):
+ * past a day a count of days reads better than "30 hours", and "the same
+ * fact said once, out loud" only holds when both sides render the same
+ * units — a 10-day stall reads "10 days old" in both places, never "240
+ * hours" in one of them. The nudge only fires past [WATCH_STALE_HOURS],
+ * but the function stays total so the card's sub-day reads come from the
+ * same place.
  */
-internal fun watchFreshnessLine(iso: String, now: Instant): String {
-    val at = runCatching { Instant.parse(iso) }.getOrNull() ?: return ""
-    val hours = staleHours(at, now)
+internal fun staleAge(hours: Long): String {
     val days = hours / 24
-    val age = when {
+    return when {
         hours < 1 -> "just now"
         hours == 1L -> "1 hour old"
         hours < 24 -> "$hours hours old"
         days == 1L -> "1 day old"
         else -> "$days days old"
     }
+}
+
+/**
+ * One-line freshness readout for the Health and Settings cards (#672), or
+ * "" when nothing has been recorded yet. The " — stalled" tail is the same
+ * threshold that posts the nudge, so the card and the notification can
+ * never disagree about whether the watch is late.
+ */
+internal fun watchFreshnessLine(iso: String, now: Instant): String {
+    val at = runCatching { Instant.parse(iso) }.getOrNull() ?: return ""
+    val hours = staleHours(at, now)
     val stalled = if (hours >= WATCH_STALE_HOURS) " — stalled" else ""
-    return "Watch data: $age$stalled"
+    return "Watch data: ${staleAge(hours)}$stalled"
 }
 
 /**
