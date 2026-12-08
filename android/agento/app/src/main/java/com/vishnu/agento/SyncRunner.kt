@@ -48,7 +48,7 @@ internal const val SYNC_LOOKBACK_DAYS = 3
  */
 internal const val WATCH_STALE_HOURS = 12L
 
-/** Bookkeeping pref: start time of the newest step record seen, ISO instant. */
+/** Bookkeeping pref: end time of the newest step record seen, ISO instant. */
 internal const val KEY_WATCH_DATA_AT = "watch_data_at"
 
 /** Bookkeeping pref: IST date the stale-watch nudge last posted, so the

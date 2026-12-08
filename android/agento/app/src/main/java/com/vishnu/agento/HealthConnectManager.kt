@@ -121,9 +121,10 @@ class HealthConnectManager(context: Context) {
      * recoverable (#672): the watch's companion app can flush a day late, and
      * a today-only read leaves that record behind forever even though Health
      * Connect holds it. Months of "steps missing for a day" were exactly this.
-     * Re-sending is free on the server — the day's scalars upsert and
-     * sleep/workout entries dedupe by start — so the same window overlapping
-     * itself run after run costs nothing but a repeat.
+     * Re-sending is free on the server — the day's scalars upsert, sleep
+     * entries dedupe by (day, start) and workouts by (day, type, minutes,
+     * kcal) — so the same window overlapping itself run after run costs
+     * nothing but a repeat.
      *
      * Days with nothing to say are dropped rather than posted: an empty
      * payload writes nothing server-side, so posting it is pure noise.
@@ -161,7 +162,7 @@ class HealthConnectManager(context: Context) {
     }
 
     /**
-     * Start time of the newest step record in the last [days] days, or null
+     * End time of the newest step record in the last [days] days, or null
      * when Health Connect has no steps in the window. This is the
      * watch-freshness signal (#672): it answers "when did the watch last
      * actually deliver data?" instead of the sync card's "when did Agento
