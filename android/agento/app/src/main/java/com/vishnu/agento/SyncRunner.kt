@@ -155,8 +155,9 @@ object SyncRunner {
      * continuing would just burn the window — but the abort names the
      * progress, so landed days never read as zero progress.
      * Success means the window is fully attempted: every day landed, or
-     * the misses were deterministic refusals (named in the message);
-     * total refusal (or an abort) reports the failure.
+     * the misses were deterministic refusals (named in the message — total
+     * refusal included, so an all-refused backfill still marks done);
+     * an abort (transport/5xx) reports the failure.
      */
     private suspend fun send(client: SyncClient, payloads: List<HealthSyncPayload>): SyncResult {
         if (payloads.isEmpty()) return SyncResult(true, null, "no health data in the window")
@@ -170,12 +171,14 @@ object SyncRunner {
         // "2 of 3 days posted (+1 of 1 session batches)" — carriers
         // counted separately, so overflow batches never inflate the day
         // denominator, and either half is omitted when its total is zero
-        // (a sessions-only window has no days to count, #672 review).
+        // (a sessions-only window has no days to count, #672 review). The
+        // "+" joins the carrier half to a days half, never leads.
         fun progressPhrase(): String {
             val daysPart = if (dayTotal == 0) null else "$landedDays of $dayTotal days posted"
             val carrierPart =
-                if (carrierTotal == 0) null else "+$landedCarriers of $carrierTotal session batches"
-            return listOfNotNull(daysPart, carrierPart).joinToString(" ")
+                if (carrierTotal == 0) null else "$landedCarriers of $carrierTotal session batches"
+            val parts = listOfNotNull(daysPart, carrierPart)
+            return if (parts.size == 2) "${parts[0]} (+${parts[1]})" else parts.joinToString(" ")
         }
         for (p in payloads) {
             val r = client.post(p)
@@ -194,18 +197,24 @@ object SyncRunner {
             return SyncResult(
                 false,
                 r.statusCode,
-                "${r.message} (${progressPhrase()} before the abort; next run retries the rest)",
+                "${r.message} (${progressPhrase()} before the abort; " +
+                    "next run retries the window from the oldest)",
             )
         }
-        if (landedDays + landedCarriers == 0) return last
-        val ok = lastSuccess ?: return last
-        if (refused.isEmpty()) return ok
-        // The stamp stays a landed POST's: "OK (422)" would read as a bug.
+        if (landedDays + landedCarriers == 0 && refused.isEmpty()) return last
+        // Clean run: every payload landed, last one carries the result.
+        if (refused.isEmpty()) return last
+        // Every miss was a deterministic refusal: the window is fully
+        // attempted, so this is success-with-note, not failure — otherwise
+        // an all-refused backfill would wedge itself open retrying the
+        // same 422s forever (#672 review). The stamp is a landed POST's,
+        // or absent when nothing landed: "OK (422)" would read as a bug.
+        val okMessage = lastSuccess?.message.orEmpty()
         val note = "${progressPhrase()} (${refused.size} refused: ${
             refused.distinct().sorted().joinToString { "HTTP $it" }
         })"
-        val message = if (ok.message.isBlank()) note else "${ok.message} — $note"
-        return SyncResult(true, ok.statusCode, message)
+        val message = if (okMessage.isBlank()) note else "$okMessage — $note"
+        return SyncResult(true, lastSuccess?.statusCode, message)
     }
 
     /**
@@ -219,7 +228,11 @@ object SyncRunner {
      * watch-stalled signal. But it does nothing without Steps readability —
      * no platform, or no Steps grant, means the probe cannot answer, and a
      * "stalled watch" nudge for a missing permission would prescribe the
-     * wrong fix (re-grant Steps, not open MI Fitness). A probe failure is
+     * wrong fix (re-grant, not open MI Fitness). The nudge additionally
+     * needs the full grant: a Steps-only run is grant-blocked and can
+     * refill nothing, so the permissions hint owns the next step — while
+     * the staleness pref still updates, since the line stays truthful
+     * regardless. A probe failure is
      * never a sync failure either: the payload path already reported, and a
      * dead probe must not turn a green run red — nor nudge, since an error
      * is not an empty: only a genuine empty probe falls back to the stored
@@ -267,6 +280,11 @@ object SyncRunner {
         val today = now.atZone(IST).toLocalDate().toString()
         val warned = prefs.getString(KEY_WATCH_STALE_WARNED, "").orEmpty()
         if (!shouldWarnStale(hours, warned, today)) return
+        // Grant-blocked sync can't refill anything: the permissions hint
+        // owns the next step, so the MI Fitness nudge stays silent even
+        // with a stale watch (round 14). The staleness pref above still
+        // updates — the line stays truthful while the hint prescribes.
+        if (!HealthConnectManager.hasFullGrant(granted)) return
         prefs.edit { putString(KEY_WATCH_STALE_WARNED, today) }
         SyncNotifications.notifyWatchStale(context, hours)
     }
