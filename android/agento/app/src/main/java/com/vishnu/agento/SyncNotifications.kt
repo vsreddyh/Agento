@@ -68,15 +68,17 @@ object SyncNotifications {
      * here is swallowed into a log line.
      */
     fun notifyWatchStale(context: Context, hours: Long) {
-        notifyWatchStale(context, staleAge(hours))
+        notifyWatchStale(context, staleDuration(hours))
     }
 
     /**
-     * Same nudge with a preformatted age (tests + previews); the [Long]
-     * overload is the production path. The age mirrors the card's
-     * [staleAge] wording — "the same fact said once, out loud" only holds
-     * when both sides render the same units, so a 10-day stall reads "10
-     * days old" here, never "240 hours".
+     * Same nudge with a preformatted duration (tests + previews); the [Long]
+     * overload is the production path. The duration mirrors the card's
+     * [staleDuration] wording — "the same fact said once, out loud" only
+     * holds when both sides render the same units, so a 10-day stall reads
+     * "10 days" here, never "240 hours". Suffix-less on purpose: the card
+     * says "10 days old", but inside "No new steps for …" the "old" would
+     * read "for 10 days old".
      */
     internal fun notifyWatchStale(context: Context, age: String) {
         try {

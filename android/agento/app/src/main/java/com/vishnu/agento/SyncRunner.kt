@@ -225,20 +225,27 @@ internal fun effectiveStaleHours(probe: Instant?, storedIso: String, now: Instan
  * Blunt age wording shared by the cards and the stall nudge (#672 review):
  * past a day a count of days reads better than "30 hours", and "the same
  * fact said once, out loud" only holds when both sides render the same
- * units — a 10-day stall reads "10 days old" in both places, never "240
+ * units — a 10-day stall reads "10 days" in both places, never "240
  * hours" in one of them. The nudge only fires past [WATCH_STALE_HOURS],
- * but the function stays total so the card's sub-day reads come from the
- * same place.
+ * but both functions stay total so the card's sub-day reads come from the
+ * same place. [staleAge] is the card form ("10 days old"); [staleDuration]
+ * is the nudge form that fits "No new steps for …" ("10 days", no "old").
  */
-internal fun staleAge(hours: Long): String {
+internal fun staleDuration(hours: Long): String {
     val days = hours / 24
     return when {
         hours < 1 -> "just now"
-        hours == 1L -> "1 hour old"
-        hours < 24 -> "$hours hours old"
-        days == 1L -> "1 day old"
-        else -> "$days days old"
+        hours == 1L -> "1 hour"
+        hours < 24 -> "$hours hours"
+        days == 1L -> "1 day"
+        else -> "$days days"
     }
+}
+
+/** Card form of [staleDuration]: "10 days old" where the nudge says "10 days". */
+internal fun staleAge(hours: Long): String {
+    val duration = staleDuration(hours)
+    return if (duration == "just now") duration else "$duration old"
 }
 
 /**

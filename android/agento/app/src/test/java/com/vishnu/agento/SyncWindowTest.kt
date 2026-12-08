@@ -130,14 +130,18 @@ class SyncWindowTest {
     fun `the nudge and the card share one age wording`() {
         // Round-6: the nudge used to interpolate raw hours ("240 hours")
         // while the card read days ("10 days old") for the same stall.
-        // Both sides now render through staleAge, so the same fact reads
-        // the same out loud and on screen.
+        // Both sides now render through the same units; the card takes the
+        // "old" suffixed form, the nudge the bare duration that fits "No
+        // new steps for …" (round-7: "for 10 days old").
+        assertEquals("12 hours", staleDuration(12))
+        assertEquals("23 hours", staleDuration(23))
+        assertEquals("1 day", staleDuration(24))
+        assertEquals("1 day", staleDuration(30))
+        assertEquals("10 days", staleDuration(240))
+        assertEquals("30 days", staleDuration(720))
         assertEquals("12 hours old", staleAge(12))
-        assertEquals("23 hours old", staleAge(23))
-        assertEquals("1 day old", staleAge(24))
         assertEquals("1 day old", staleAge(30))
         assertEquals("10 days old", staleAge(240))
-        assertEquals("30 days old", staleAge(720))
     }
 
     @Test
