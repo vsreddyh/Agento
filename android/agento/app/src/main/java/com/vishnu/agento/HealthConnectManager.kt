@@ -122,8 +122,10 @@ class HealthConnectManager(context: Context) {
     }
 
     /**
-     * Up to one payload per non-empty IST day, oldest first, for the newest
-     * [days] days (30 on first install, a small rolling window afterwards).
+     * Up to one day payload per non-empty IST day, oldest first, for the
+     * newest [days] days (30 on first install, a small rolling window
+     * afterwards) — plus entries-only overflow carriers when sessions
+     * exceed the day payloads' capacity (see below).
      *
      * Re-reading a window every run is what makes a late Health Connect write
      * recoverable (#672): the watch's companion app can flush a day late, and

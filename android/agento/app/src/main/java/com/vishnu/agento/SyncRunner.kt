@@ -127,25 +127,61 @@ object SyncRunner {
         return send(client, manager.collectDays(SYNC_LOOKBACK_DAYS))
     }
 
-    /** Uploads each backfill day in order; aborts on first failure so the retry resumes incomplete history. */
+    /** Uploads the backfill window in order; only full success flips the flag. */
     private suspend fun backfill(client: SyncClient, manager: HealthConnectManager): SyncResult {
         val result = send(client, manager.collectDays(30))
         // The flag lands only after every day posted, so a run that dies
         // mid-history starts the backfill again instead of silently falling
-        // through to the 3-day window with a month missing.
+        // through to the 3-day window with a month missing. A skipped 4xx
+        // day still counts as posted here: its refusal is deterministic, so
+        // holding the whole backfill open for it would retry the same
+        // refusal forever instead of progressing.
         if (result.success) client.markFirstSyncDone()
         return result
     }
 
-    /** Posts payloads oldest-first; aborts on the first failure so the next run retries the rest. */
+    /**
+     * Posts payloads oldest-first. A 4xx refusal is deterministic for the
+     * same payload, so the day is skipped — aborting would head-of-line
+     * block every newer day behind one poison oldest day (bad scalars 422
+     * the whole payload), and today would stop landing until the poison
+     * day ages out of the window. The next run re-collects and retries the
+     * skipped day, so nothing is silently dropped. Transport failures and
+     * 5xx abort the run instead: continuing would just burn the window.
+     * Success means every day landed; partial success names the skipped
+     * refusals; total refusal (or an abort) reports the failure.
+     */
     private suspend fun send(client: SyncClient, payloads: List<HealthSyncPayload>): SyncResult {
         if (payloads.isEmpty()) return SyncResult(true, null, "no health data in the window")
+        var landed = 0
+        var lastSuccess: SyncResult? = null
+        val refused = mutableListOf<Int>()
         var last: SyncResult = SyncResult(true, null, "")
         for (p in payloads) {
-            last = client.post(p)
-            if (!last.success) return last
+            val r = client.post(p)
+            last = r
+            if (r.success) {
+                landed++
+                lastSuccess = r
+                continue
+            }
+            val code = r.statusCode
+            if (isSkippableRefusal(code)) {
+                refused.add(code)
+                continue
+            }
+            return r
         }
-        return last
+        if (landed == 0) return last
+        val ok = lastSuccess ?: return last
+        if (refused.isEmpty()) return ok
+        // The stamp stays a landed POST's: "OK (422)" would read as a bug.
+        val note =
+            "$landed of ${payloads.size} days posted (${refused.size} refused: ${
+                refused.distinct().sorted().joinToString { "HTTP $it" }
+            })"
+        val message = if (ok.message.isBlank()) note else "${ok.message} — $note"
+        return SyncResult(true, ok.statusCode, message)
     }
 
     /**
@@ -284,3 +320,13 @@ internal fun watchFreshnessLine(iso: String, now: Instant): String {
  */
 internal fun shouldWarnStale(hours: Long, lastWarnDay: String, todayIst: String): Boolean =
     hours >= WATCH_STALE_HOURS && lastWarnDay != todayIst
+
+/**
+ * Whether a failed day-POST is a deterministic refusal worth skipping past
+ * (#672 review): a 4xx for the same payload recurs on retry, so aborting
+ * would head-of-line block every newer day behind one poison oldest day.
+ * Transport failures (null) and 5xx abort the run instead — continuing
+ * would just burn the window.
+ */
+internal fun isSkippableRefusal(statusCode: Int?): Boolean =
+    statusCode != null && statusCode in 400..499

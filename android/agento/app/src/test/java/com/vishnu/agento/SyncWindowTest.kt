@@ -105,6 +105,19 @@ class SyncWindowTest {
     }
 
     @Test
+    fun `a 4xx refusal skips while transport and server errors abort`() {
+        // The poison-oldest-day case: bad scalars 422 deterministically, so
+        // the run must skip past them to land today — while a null (offline)
+        // or 500 (server) stops the run instead of burning the window.
+        assertTrue(isSkippableRefusal(400))
+        assertTrue(isSkippableRefusal(404))
+        assertTrue(isSkippableRefusal(422))
+        assertFalse(isSkippableRefusal(null))
+        assertFalse(isSkippableRefusal(500))
+        assertFalse(isSkippableRefusal(200))
+    }
+
+    @Test
     fun `the nudge waits for the threshold and then fires once a day`() {
         val today = "2026-03-10"
         assertFalse(shouldWarnStale(WATCH_STALE_HOURS - 1, "", today))
