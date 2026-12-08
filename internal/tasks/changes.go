@@ -24,10 +24,15 @@ package tasks
 // "is there anything new", which is the question with no other cheap answer.
 //
 // Best-effort, exactly like the audit write: a marker bump that fails must not
-// fail a task write that already committed. The consequence of a lost bump is
-// that the next poll sees a stale revision and refreshes when it need not —
-// the failure direction is a redundant fetch, not a stale screen, because
-// every refresh already re-reads the whole list.
+// fail a task write that already committed. An EXTRA bump is always harmless —
+// the next poll sees a stale revision and refreshes when it need not, a
+// redundant fetch, because every refresh already re-reads the whole list.
+// A LOST bump is the other direction: the write committed but the revision
+// did not move, so a poll can skip a refresh it should have made. Batched
+// writes cannot lose it that way (the batch bumps inside the transaction, so
+// the marker advances exactly when the batch commits and never on abort);
+// single writes bump after the commit lands, so a failed marker write — or a
+// crash between commit and bump — leaves a stale-screen window.
 
 import (
 	"context"
@@ -58,9 +63,11 @@ const changesDocID = "revision"
 // case is a mutation that DID commit moments before.
 const changeWriteBudget = 5 * time.Second
 
-// bumpChanges advances the collection-wide change marker. Best-effort — see
-// the package comment. A single upserted $inc, so a lost bump is the failure
-// mode that degrades to a redundant refresh rather than to a stale one.
+// bumpChanges advances the collection-wide change marker by one. Best-effort —
+// see the package comment. A single upserted $inc; an extra bump degrades to a
+// redundant refresh, while a lost bump (failed marker write, or a crash
+// between a single's commit and its post-commit bump) can leave a stale
+// screen.
 //
 // Inside a batch the flag from batch.go suppresses this: the batch bumps
 // once for all of its writes instead of once per op, so per-op bumps

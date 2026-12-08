@@ -2,10 +2,12 @@ package tasks
 
 // Change marker tests (#178).
 //
-// These assert the property the app depends on, not the implementation: after
-// any write, the revision a poller holds is stale — including after a write
-// this package makes on its own behalf (the rollover successor), which is the
-// case two earlier tracking mechanisms missed.
+// These pin the counting property the app depends on — every committed write
+// moves the revision, including writes this package makes on its own behalf
+// (the rollover successor), which is the case two earlier tracking mechanisms
+// missed — not the impossibility of gaps: a lost post-commit bump (failed
+// marker write, or a crash between a single's commit and its bump) can leave
+// a committed write unmarked, and no unit test can close a crash window.
 
 import (
 	"context"

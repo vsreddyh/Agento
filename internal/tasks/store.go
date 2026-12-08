@@ -1129,11 +1129,11 @@ func (s *Store) completeInTx(ctx context.Context, verb string, core func(context
 	// The trade is explicit: the bump is no longer atomic WITH the commit,
 	// so a process crash in the window between commit return and bump (or a
 	// marker-write failure) can leave a committed write unmarked, and the
-	// next poll then skips a refresh it should have made. That window is a
-	// few microseconds in-process, versus the certain WriteConflict the
-	// in-txn bump produced under any rapid sequential load (seen in
-	// production logs). The ambiguous-commit case below is covered the
-	// other way: when the outcome is unknown, assume the write happened.
+	// next poll then skips a refresh it should have made. That window is one
+	// marker round-trip (a single $inc under a 5s budget), versus the certain
+	// WriteConflict the in-txn bump produced under any rapid sequential load
+	// (seen in production logs). The ambiguous-commit case below is covered
+	// the other way: when the outcome is unknown, assume the write happened.
 	txErr := s.transact(ctx, func(sc context.Context) error {
 		d, n, r, det, err := core(noBump(sc))
 		if err != nil {
@@ -1159,11 +1159,13 @@ func (s *Store) completeInTx(ctx context.Context, verb string, core func(context
 		if isCommitUncertain(txErr) {
 			// The commit MAY have landed (transact deliberately does not
 			// retry this case — re-running the body could apply the write
-			// twice): bump once so a committed write is never unmarked. If
+			// twice): bump for the rows the attempt wrote so a committed
+			// write is never unmarked. `next` is already assigned from that
+			// attempt, so a landed rollover still counts its successor. If
 			// nothing actually committed, the extra bump only causes a
 			// redundant poller refresh — the harmless direction for a
 			// best-effort marker.
-			s.bumpChangesBy(markerCtx(), 1)
+			s.bumpChangesBy(markerCtx(), bumpCount(next))
 		}
 		return nil, nil, "", "", txErr
 	}
