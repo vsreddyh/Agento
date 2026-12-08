@@ -130,38 +130,53 @@ object SyncRunner {
     /** Uploads the backfill window in order; only full success flips the flag. */
     private suspend fun backfill(client: SyncClient, manager: HealthConnectManager): SyncResult {
         val result = send(client, manager.collectDays(30))
-        // The flag lands only after every day posted, so a run that dies
-        // mid-history starts the backfill again instead of silently falling
-        // through to the 3-day window with a month missing. A skipped 4xx
-        // day still counts as posted here: its refusal is deterministic, so
+        // The flag lands once every day the window holds has either posted
+        // or been refused: a refused day's 400/422 is deterministic, so
         // holding the whole backfill open for it would retry the same
-        // refusal forever instead of progressing.
+        // refusal forever instead of progressing — and a refused day that
+        // falls outside the later 3-day window is not retried. An aborted
+        // run (transport/5xx) leaves the flag down for a full retry.
         if (result.success) client.markFirstSyncDone()
         return result
     }
 
     /**
-     * Posts payloads oldest-first. A 4xx refusal is deterministic for the
-     * same payload, so the day is skipped — aborting would head-of-line
+     * Posts payloads oldest-first. A 400/422 refusal is deterministic for
+     * the same payload, so the day is skipped — aborting would head-of-line
      * block every newer day behind one poison oldest day (bad scalars 422
-     * the whole payload), and today would stop landing until the poison
-     * day ages out of the window. The next run re-collects and retries the
-     * skipped day, so nothing is silently dropped. Transport failures and
-     * 5xx abort the run instead: continuing would just burn the window.
-     * Success means every day landed; partial success names the skipped
-     * refusals; total refusal (or an abort) reports the failure.
+     * that day's payload), and today would stop landing until the poison
+     * day ages out of the window. A skipped day is retried on subsequent
+     * runs while it stays inside the rolling window; a refused backfill
+     * day that falls outside it is not retried (holding the backfill open
+     * for a deterministic refusal would retry it forever). Transport
+     * failures and non-skippable statuses abort the run instead:
+     * continuing would just burn the window — but the abort names the
+     * progress, so landed days never read as zero progress.
+     * Success means the window is fully attempted: every day landed, or
+     * the misses were deterministic refusals (named in the message);
+     * total refusal (or an abort) reports the failure.
      */
     private suspend fun send(client: SyncClient, payloads: List<HealthSyncPayload>): SyncResult {
         if (payloads.isEmpty()) return SyncResult(true, null, "no health data in the window")
-        var landed = 0
+        val dayTotal = payloads.count { it.steps != null || it.activeCaloriesKcal != null }
+        val carrierTotal = payloads.size - dayTotal
+        var landedDays = 0
+        var landedCarriers = 0
         var lastSuccess: SyncResult? = null
         val refused = mutableListOf<Int>()
         var last: SyncResult = SyncResult(true, null, "")
+        // "2 of 3 days posted" — carriers counted separately, so overflow
+        // batches never inflate the day denominator (#672 review).
+        fun progressPhrase(): String {
+            val daysPart = "$landedDays of $dayTotal days posted"
+            if (carrierTotal == 0) return daysPart
+            return "$daysPart (+$landedCarriers of $carrierTotal session batches)"
+        }
         for (p in payloads) {
             val r = client.post(p)
             last = r
             if (r.success) {
-                landed++
+                if (p.steps != null || p.activeCaloriesKcal != null) landedDays++ else landedCarriers++
                 lastSuccess = r
                 continue
             }
@@ -170,16 +185,20 @@ object SyncRunner {
                 refused.add(code)
                 continue
             }
-            return r
+            if (landedDays + landedCarriers == 0) return r
+            return SyncResult(
+                false,
+                r.statusCode,
+                "${r.message} (${progressPhrase()} before the abort; next run retries the rest)",
+            )
         }
-        if (landed == 0) return last
+        if (landedDays + landedCarriers == 0) return last
         val ok = lastSuccess ?: return last
         if (refused.isEmpty()) return ok
         // The stamp stays a landed POST's: "OK (422)" would read as a bug.
-        val note =
-            "$landed of ${payloads.size} days posted (${refused.size} refused: ${
-                refused.distinct().sorted().joinToString { "HTTP $it" }
-            })"
+        val note = "${progressPhrase()} (${refused.size} refused: ${
+            refused.distinct().sorted().joinToString { "HTTP $it" }
+        })"
         val message = if (ok.message.isBlank()) note else "${ok.message} — $note"
         return SyncResult(true, ok.statusCode, message)
     }
@@ -322,12 +341,15 @@ internal fun shouldWarnStale(hours: Long, lastWarnDay: String, todayIst: String)
     hours >= WATCH_STALE_HOURS && lastWarnDay != todayIst
 
 /**
- * Whether a failed day-POST is a deterministic refusal worth skipping past
- * (#672 review): a 4xx for the same payload recurs on retry, so aborting
- * would head-of-line block every newer day behind one poison oldest day.
- * Transport failures (null) and 5xx abort the run instead — continuing
- * would just burn the window. Null stays outside: callers check it first
- * so the smart cast holds at the call site.
+ * Whether a failed day-POST is a deterministic validation refusal worth
+ * skipping past (#672 review): 400/422 for the same payload recurs on
+ * retry, so aborting would head-of-line block every newer day behind one
+ * poison oldest day. Auth (401/403), routing (404/405) and rate-limit
+ * (429) abort instead — those are per-request, not per-day, and
+ * skip-and-continue would burn the window re-POSTing (or hammer a server
+ * that asked for backoff). Transport failures (null) and 5xx abort too.
+ * Null stays outside: callers check it first so the smart cast holds at
+ * the call site.
  */
 internal fun isSkippableRefusal(statusCode: Int): Boolean =
-    statusCode in 400..499
+    statusCode == 400 || statusCode == 422

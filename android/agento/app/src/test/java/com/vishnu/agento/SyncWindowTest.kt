@@ -105,17 +105,19 @@ class SyncWindowTest {
     }
 
     @Test
-    fun `a 4xx refusal skips while transport and server errors abort`() {
-        // The poison-oldest-day case: bad scalars 422 deterministically, so
-        // the run must skip past them to land today — while a null (offline)
-        // or 500 (server) stops the run instead of burning the window. Null
-        // stays at the call site (`code != null && …`), so the helper takes
-        // only non-null codes.
+    fun `only validation refusals skip, auth routing and limits abort`() {
+        // The poison-oldest-day case is bad scalars (422, possibly 400), so
+        // only those skip past to land today. Auth (401/403), routing (404)
+        // and rate-limit (429) are per-request, not per-day: skipping them
+        // would re-POST bad auth per payload — or hammer a server that asked
+        // for backoff — instead of aborting on the first.
         assertTrue(isSkippableRefusal(400))
-        assertTrue(isSkippableRefusal(404))
         assertTrue(isSkippableRefusal(422))
-        assertTrue(isSkippableRefusal(499))
-        assertFalse(isSkippableRefusal(399))
+        assertFalse(isSkippableRefusal(401))
+        assertFalse(isSkippableRefusal(403))
+        assertFalse(isSkippableRefusal(404))
+        assertFalse(isSkippableRefusal(429))
+        assertFalse(isSkippableRefusal(499))
         assertFalse(isSkippableRefusal(500))
         assertFalse(isSkippableRefusal(200))
     }
