@@ -142,17 +142,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Guards re-entry; stamps last sync time only when the run landed payloads, then refreshes. */
+    /** Guards re-entry; stamps last sync time when the run landed rows, then refreshes. */
     fun syncNow() {
         if (_state.value.syncing) return
         _state.value = _state.value.copy(syncing = true, lastResult = "syncing…")
         val app = getApplication<Application>()
         SyncRunner.runAsync(app) { result ->
             val prefs = app.getSharedPreferences(AgentoApp.PREFS_NAME, android.content.Context.MODE_PRIVATE)
-            // Landed payloads only (#672 review): an all-refused run is
-            // success-with-note with zero rows written, and stamping it
-            // would read as a healthy POST — the exact lie this work removes.
-            if (result.success && result.landed > 0) {
+            // Landed rows only (#672 review): an all-refused run is
+            // success-with-note with zero rows written, and an abort can
+            // carry landed progress with success=false — stamping either
+            // blindly would misread. Rows on the server is what advances
+            // the stamp, whatever the verdict.
+            if (result.landed > 0) {
                 prefs.edit {
                     putString("last_sync_at", java.time.Instant.now().toString())
                 }

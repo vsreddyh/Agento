@@ -294,7 +294,7 @@ object SyncRunner {
         if (!HealthConnectManager.hasFullGrant(granted)) return
         if (ServerEndpoint.base(prefs).isEmpty()) return
         if (BehaviourSettings.syncPaused(context)) return
-        // Client-config abort (round 17): 401/403/404 means refill is
+        // Client-config abort (round 17): 401/403/404/405 means refill is
         // impossible until Settings → Connection is fixed — nudging "open
         // MI Fitness" would prescribe the wrong fix, like the unconfigured
         // case. Transport/5xx fall through and still nudge.
