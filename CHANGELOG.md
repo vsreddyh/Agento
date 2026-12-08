@@ -22,8 +22,9 @@ see GitHub Releases for older notes.
   Fitness — with all Health Connect permissions granted, a server
   configured, the schedule active and Health Connect answering, even if
   the server upload failed or the network is down; it stays silent when
-  Settings → Connection needs fixing first (unconfigured/wrong server,
-  wrong password, paused schedule). A silent pipeline no longer looks like a quiet day. The
+  Settings → Connection needs fixing first (unconfigured server, wrong
+  password or answerable URL, paused schedule) — an unreachable host
+  still nudges like a dead server. A silent pipeline no longer looks like a quiet day. The
   nudge covers the last 3 days of catch-up: a stall that outlasts the
   rolling window still leaves its oldest days missing.
 - **Settings → Health sync: Background reliability.** Shows whether Agento

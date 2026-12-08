@@ -153,7 +153,7 @@ internal fun HealthScreen(
                         MiuixText("Syncing…")
                     sync.lastSyncAt.isNotBlank() ->
                         MiuixText("Last sync ${formatSyncTime(sync.lastSyncAt)}")
-                    else -> MiuixText("Never synced on this device.")
+                    else -> MiuixText("No rows landed yet on this device.")
                 }
                 // Watch freshness (#672): "last sync" answers when Agento
                 // last landed rows; this answers whether the watch delivered
