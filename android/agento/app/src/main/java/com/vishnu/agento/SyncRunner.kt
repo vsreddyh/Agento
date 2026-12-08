@@ -107,7 +107,10 @@ object SyncRunner {
             return SyncResult(false, null, message)
         }
         val granted = manager.grantedPermissions()
-        if (granted.intersect(HealthConnectManager.PERMISSIONS).isEmpty()) {
+        // Steps-gated like every other gate (#672 review): Sleep-only must
+        // get the clean "permissions not granted" refusal, not a
+        // SecurityException from the first step aggregate.
+        if (!HealthConnectManager.hasStepsGrant(granted)) {
             return SyncResult(false, null, "Health Connect permissions not granted")
         }
         val client = SyncClient(context)

@@ -136,9 +136,14 @@ internal fun SettingsScreen(
 
     val hcRequest = rememberLauncherForActivityResult(
         PermissionController.createRequestPermissionResultContract()
-    ) {
+    ) { granted ->
+        // Success is read from the launcher result, not from view-model
+        // state: refresh() re-reads the grant asynchronously, so the state
+        // immediately after it is still the pre-grant value (same reason
+        // HealthScreen reads the result set). Steps-gated like everywhere
+        // else (#672 review).
         viewModel.refresh()
-        if (!viewModel.state.value.permissionsGranted) {
+        if (!HealthConnectManager.hasStepsGrant(granted)) {
             viewModel.onSyncError("Permission screen returned without a grant")
         }
     }
