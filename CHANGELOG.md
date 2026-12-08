@@ -10,7 +10,8 @@ see GitHub Releases for older notes.
 
 ## [11.1.0]
 - **Health sync heals its own gaps, and warns you when the watch stalls
-  (#672).** Every sync now re-reads the last three days instead of only
+  (#672).** Every routine sync — after the one-time 30-day backfill — now
+  re-reads the last three days instead of only
   today, so a watch app that flushes late — MI Fitness does, by a day or
   two — lands in a later run instead of being skipped forever. Days are read
   on IST calendar days, matching how the server stores them; steps taken
