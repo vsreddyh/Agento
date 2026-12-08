@@ -1117,8 +1117,16 @@ func (s *Store) completeInTx(ctx context.Context, verb string, core func(context
 	var done, next map[string]any
 	var reason Rollover
 	var detail string
+	// The change marker is bumped AFTER commit, not by the cores: every
+	// completion/skip writes the SAME single marker document, so bumping
+	// inside the transaction turns rapid sequential ticks into concurrent
+	// transactions contending on one document — WriteConflict, a doomed
+	// transaction whose swallowed bump error then surfaces as a failed
+	// rollover or a 500 ("completion aborted"). The batch path already
+	// suppresses per-op bumps this way (noBumpKey); singles do the same
+	// and bump once the commit has landed.
 	txErr := s.transact(ctx, func(sc context.Context) error {
-		d, n, r, det, err := core(sc)
+		d, n, r, det, err := core(noBump(sc))
 		if err != nil {
 			return err
 		}
@@ -1140,6 +1148,15 @@ func (s *Store) completeInTx(ctx context.Context, verb string, core func(context
 			return nil, nil, "", "", fail("%s aborted: %s — fix the field and retry", verb, det)
 		}
 		return nil, nil, "", "", txErr
+	}
+	// Committed: advance the marker outside any transaction, where the
+	// single-document $inc is atomic and never conflicts. Aborts bump
+	// nothing — nothing was written. A minted successor counts its own
+	// write (#178: TestChangeMarkerCountsRolloverSuccessor): the two
+	// bumps land back-to-back after the commit instead of inside it.
+	s.bumpChanges(ctx)
+	if next != nil {
+		s.bumpChanges(ctx)
 	}
 	return done, next, reason, detail, nil
 }
