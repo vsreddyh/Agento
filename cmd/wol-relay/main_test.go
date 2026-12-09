@@ -212,3 +212,26 @@ func TestUnknownPathIs404(t *testing.T) {
 		t.Fatalf("got %d, want 404", w.Code)
 	}
 }
+
+func TestRootServesWakePage(t *testing.T) {
+	r, _ := newTestRelay()
+	h := r.routes()
+	w := do(h, http.MethodGet, "/", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("GET /: got %d, want 200", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
+		t.Fatalf("content-type %q, want text/html", ct)
+	}
+	if !strings.Contains(w.Body.String(), "Wake laptop") {
+		t.Fatalf("page body missing title: %q", w.Body.String())
+	}
+	// The page must never embed the token: it arrives via the fragment or
+	// localStorage, so a cached or logged copy of the HTML is worthless.
+	if strings.Contains(w.Body.String(), testToken) {
+		t.Fatal("wake page leaked the relay token")
+	}
+	if w := do(h, http.MethodPost, "/", ""); w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /: got %d, want 405", w.Code)
+	}
+}

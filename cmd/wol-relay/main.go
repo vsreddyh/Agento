@@ -7,6 +7,10 @@
 // magic packet on its own LAN. Nothing else lives here: no storage, no Mongo,
 // no state that survives a restart — a lost flag costs one lost wake.
 //
+// "/" serves a single-button HTML page so a phone can trigger a wake without
+// any app; the token comes from the URL fragment or localStorage and is sent
+// as a header, never as a query parameter.
+//
 // Env: WOL_TOKEN (required), WOL_LISTEN (default ":8000").
 package main
 
@@ -55,8 +59,9 @@ func newRelay(token string) *relay {
 
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	// nosniff on every body: nothing here is HTML, and a browser should never
-	// get to guess otherwise at a token-authenticated endpoint.
+	// nosniff on every JSON body: none of writeJSON's responses is HTML, and a
+	// browser should never get to guess otherwise at a token-authenticated
+	// endpoint. The wake page sets its own type explicitly in root().
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// A wake is consumed once; a cached reply would fake a second one.
 	w.Header().Set("Cache-Control", "no-store")
@@ -110,13 +115,37 @@ func (r *relay) routes() http.Handler {
 	mux.HandleFunc("/health", r.health)
 	mux.HandleFunc("/wake", r.wake)
 	mux.HandleFunc("/poll", r.poll)
-	// Anything else is a 404 with a JSON body, so a mistyped client sees the
-	// same shape it gets from every other path instead of Go's text/plain
-	// "404 page not found".
-	mux.HandleFunc("/", func(w http.ResponseWriter, req *http.Request) {
-		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
-	})
+	// "/" is the wake button (root), and any other unmatched path stays a JSON
+	// 404, so a mistyped client sees the same shape it gets from every other
+	// path instead of Go's text/plain "404 page not found".
+	mux.HandleFunc("/", r.root)
 	return mux
+}
+
+// root serves the only page this binary has: a one-button wake UI for a phone.
+// It is the reason the phone does not need a shortcut app or a POST-capable
+// browser extension — a bookmark to /#TOKEN and one tap is the whole flow.
+//
+// The token never reaches the server in a URL: the page reads it from the
+// fragment (which browsers do not send) or localStorage, and sends it as
+// X-Wol-Token. That keeps it out of nginx/podman access logs, unlike ?token=.
+func (r *relay) root(w http.ResponseWriter, req *http.Request) {
+	if req.URL.Path != "/" {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not_found"})
+		return
+	}
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Content-Security-Policy",
+		"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(wakePage))
 }
 
 func (r *relay) health(w http.ResponseWriter, req *http.Request) {
@@ -196,6 +225,86 @@ func waitFor(req *http.Request) time.Duration {
 	}
 	return wait
 }
+
+// wakePage is inline (no assets, no template) because the whole UI is one
+// button and the binary stays a single static file. It talks to "wake" and
+// "poll" relative to its own directory, so the same page works behind the
+// /wol/ proxy prefix and on the bare :8090 container port.
+const wakePage = `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Wake laptop</title>
+<style>
+  :root{color-scheme:dark}
+  body{font:16px system-ui,sans-serif;margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#111;color:#eee}
+  main{width:min(92vw,22rem);text-align:center}
+  h1{font-size:1.2rem;font-weight:600;margin:0 0 1.2rem}
+  button{font:inherit;font-weight:600;width:100%;padding:1.1rem;border:0;border-radius:.8rem;background:#2f7cf6;color:#fff}
+  button:disabled{opacity:.5}
+  input{font:inherit;width:100%;box-sizing:border-box;padding:.8rem;border-radius:.6rem;border:1px solid #555;background:#1b1b1b;color:#eee;margin-bottom:.8rem}
+  p{min-height:1.4em;color:#9ab;font-size:.9rem;margin:1rem 0 0}
+  .hint{color:#889;text-align:left;margin:0 0 .8rem}
+</style>
+</head>
+<body>
+<main>
+  <h1>Wake laptop</h1>
+  <div id="setup" hidden>
+    <input id="tok" type="password" placeholder="Relay token" autocomplete="off">
+    <p class="hint">Paste the WOL_TOKEN, or open this page with #TOKEN on the end.</p>
+  </div>
+  <button id="go">Wake</button>
+  <p id="msg"></p>
+</main>
+<script>
+(function () {
+  var KEY = "wolToken";
+  var msg = document.getElementById("msg");
+  var setup = document.getElementById("setup");
+  var tok = document.getElementById("tok");
+  var go = document.getElementById("go");
+
+  function fromFragment() {
+    var h = location.hash.replace(/^#/, "");
+    if (!h) return "";
+    try { localStorage.setItem(KEY, h); } catch (e) {}
+    history.replaceState(null, "", location.pathname + location.search);
+    return h;
+  }
+  function stored() { try { return localStorage.getItem(KEY) || ""; } catch (e) { return ""; } }
+  function save(t) { try { localStorage.setItem(KEY, t); } catch (e) {} }
+
+  var token = fromFragment() || stored();
+  if (!token) { setup.hidden = false; tok.focus(); }
+
+  go.addEventListener("click", function () {
+    if (!token) {
+      token = tok.value.trim();
+      if (!token) { msg.textContent = "Enter the token first."; return; }
+      save(token);
+    }
+    go.disabled = true;
+    msg.textContent = "Sending…";
+    fetch("wake", { method: "POST", headers: { "X-Wol-Token": token } })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (b) { return { s: r.status, b: b }; });
+      })
+      .then(function (x) {
+        if (x.s === 202) msg.textContent = "Queued. The ESP32 wakes the laptop within a few seconds.";
+        else if (x.s === 429) msg.textContent = "Already queued a moment ago — wait a second and retry.";
+        else if (x.s === 401) { msg.textContent = "Token rejected."; token = ""; try { localStorage.removeItem(KEY); } catch (e) {} setup.hidden = false; }
+        else msg.textContent = "Relay said " + x.s + ".";
+      })
+      .catch(function () { msg.textContent = "Network error — relay unreachable."; })
+      .then(function () { go.disabled = false; });
+  });
+})();
+</script>
+</body>
+</html>
+`
 
 func main() {
 	token := os.Getenv("WOL_TOKEN")
