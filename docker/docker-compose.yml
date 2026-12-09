@@ -1,4 +1,5 @@
-# The whole live stack: health-api, proxy and the one-shot retention job.
+# The whole live stack: health-api, proxy, the wol-relay Wake-on-LAN queue and
+# the one-shot retention job.
 #
 # The agent runtime is gone (#494). T3/opencode runs on the host and talks to
 # the same MongoDB Atlas the phone does; this file no longer carries an agent
@@ -85,6 +86,40 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+    restart: unless-stopped
+
+  # ──────────────────────────────────────────────────────
+  # Wake-on-LAN relay — a tiny token-authenticated queue. An ESP32 on a
+  # home LAN behind CGNAT cannot accept an inbound connection, so it polls
+  # /poll here; the phone POSTs /wake from anywhere. One pending flag, 90s
+  # TTL, no storage, no database. WOL_TOKEN from root .env is the only
+  # credential, and an empty one stops the binary at boot (`log.Fatal`, so
+  # the container restart-loops and its healthcheck stays red) rather than
+  # serving an unauthenticated relay. Deliberately `:-` and not `:?`: podman-
+  # compose substitutes at parse time, so a `:?` here would make EVERY
+  # podman-compose command — health-api and proxy included — die with
+  # "set WOL_TOKEN in .env" on any checkout whose .env was just copied from
+  # .env.example. A missing relay must not block the sync stack.
+  # App side: POST http://<host>:${WOL_HOST_PORT:-8090}/wake with
+  # `X-Wol-Token: $WOL_TOKEN`.
+  # ──────────────────────────────────────────────────────
+  wol-relay:
+    build:
+      context: ..
+      dockerfile: docker/wol-relay/Dockerfile
+    user: "1000:1000"
+    ports:
+      # HOST port only: the container always listens on 8000 (main.go's
+      # default Addr and the healthcheck URL), so change only the host
+      # mapping, never the container side.
+      - "${WOL_HOST_PORT:-8090}:8000"
+    environment:
+      WOL_TOKEN: ${WOL_TOKEN:-}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     restart: unless-stopped
 
   # ──────────────────────────────────────────────────────

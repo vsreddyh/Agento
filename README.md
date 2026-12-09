@@ -1,6 +1,6 @@
 # Agento Android stack
 
-The Agento **Android app** (Tasks/Projects, Task Manager, Files<!-- #584 TEMP-REMOVE (∃-Mail): , ∃-Mail -->, Health Sync, reminders and widgets) against a small Go backend: **`health-api`** for sync and domain data, an nginx **proxy** as the app's single URL, a one-shot **`retention`** job, and remote **MongoDB Atlas**.
+The Agento **Android app** (Tasks/Projects, Task Manager, Files<!-- #584 TEMP-REMOVE (∃-Mail): , ∃-Mail -->, Health Sync, reminders and widgets) against a small Go backend: **`health-api`** for sync and domain data, an nginx **proxy** as the app's single URL, a one-shot **`retention`** job, a token-authenticated **`wol-relay`** queue for remote Wake-on-LAN, and remote **MongoDB Atlas**.
 
 The agent does not run in this stack any more (#494). **T3/opencode runs on the host**, with the kept MCP servers built from this repo (`./scripts/build-mcps.sh` → `bin/<server>`) and wired in `opencode.json`. It reads and writes the same Atlas database the phone uses.
 
@@ -22,6 +22,10 @@ The agent does not run in this stack any more (#494). **T3/opencode runs on the 
                               (Gmail: read + label changes)
 
   Retention ─────────────► one-shot container (cron 03:00 / on start)
+
+  Phone (anywhere) ──► POST /wake ──► wol-relay (:8090) ◄── GET /poll ── ESP32
+                                    (one pending flag)                (home LAN)
+                                       └─ ESP32 sends the Wake-on-LAN magic packet locally
 ```
 (Ports are compose defaults: `APP_PORT` / `HEALTH_HOST_PORT` remap the host side.)
 
@@ -30,6 +34,7 @@ The agent does not run in this stack any more (#494). **T3/opencode runs on the 
 | `health-api` | `health-api` container | `8001` (`HEALTH_HOST_PORT` remaps) | Tasks, projects, files<!-- #584 TEMP-REMOVE (∃-Mail): , ∃-Mail reports -->, Health Connect sync for the app; persists to MongoDB |
 | `proxy` | `proxy` container (nginx) | `8080` (`APP_PORT` remaps) | Single app URL: routes `/api/*` and `/health` → health-api |
 | `retention` | `retention` container (one-shot) | — | Data retention policy runner (`cmd/retention`, its own `docker/retention/Dockerfile` image) |
+| `wol-relay` | `wol-relay` container | `8090` (`WOL_HOST_PORT` remaps) | Token-authenticated Wake-on-LAN queue (`cmd/wol-relay`, its own `docker/wol-relay/Dockerfile` image): an ESP32 behind CGNAT polls `/poll`, a phone POSTs `/wake`, the ESP32 sends the magic packet locally. No database |
 
 ---
 
@@ -83,6 +88,7 @@ and unmanaged.)
 ### Required External Services & API Keys
 - **OpenCode API Key**: `OPENCODE_API_KEY` from [opencode.ai](https://opencode.ai), for T3/opencode on the host.
 - **Android App Password**: `PASSWORD` (single bearer credential for sync; generate with `openssl rand -hex 32`).
+- **Wake-on-LAN token (optional)**: `WOL_TOKEN` for the `wol-relay` service (generate with `openssl rand -hex 32`); without it compose refuses to start that container.
 - **MongoDB Cluster**: MongoDB Atlas connection URI (`MONGODB_URI`) and database name (`MONGODB_DB`, default `hermes`) — the single data backend for money/health/cookbook/tasks/projects<!-- #584 TEMP-REMOVE (∃-Mail): /reports -->.
 - **Google Workspace (optional)**: `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` and `USER_GOOGLE_EMAIL` from a Google Cloud **Desktop app** OAuth client with the Gmail API enabled. Gmail for the agent — read plus label changes (mark read/unread, archive, trash), no send, draft, filter management, label management or permanent delete; setup and the headless consent steps are in [`documentation.md`](documentation.md#google-workspace-gmail).
 - (Retired: `USDA_API_KEY` — health-check takes user-supplied macros only. Retired: `API_SERVER_KEY`, `HEALTH_SYNC_TOKEN` — `PASSWORD` is now the only app password. Retired with the agent container: every `PI_*` variable and `VPS_SSH_DIR`.)
@@ -91,6 +97,7 @@ and unmanaged.)
 (Ports are compose defaults: `APP_PORT` / `HEALTH_HOST_PORT` remap the host side.)
 - Port `${APP_PORT:-8080}/tcp` (App proxy — single URL) — Inbound HTTP access for the Android app (sync, single-password auth). The phone must reach the VPS: public IP + firewall rule; put a TLS reverse proxy in front if exposed publicly. App Settings: Server URL `http://<host>:${APP_PORT:-8080}`, Password = `PASSWORD`.
 - Port `${HEALTH_HOST_PORT:-8001}/tcp` (Health API) — direct access for debugging (same reachability note as the proxy).
+- Port `${WOL_HOST_PORT:-8090}/tcp` (Wake-on-LAN relay) — **must be reachable from the internet**, because the ESP32 polls it from a home LAN behind CGNAT: `ufw allow 8090/tcp`. Token-authenticated (`WOL_TOKEN`), so it is the one port that is meant to be public; there is no TLS in front of it and the token rides in a header.
 - Outbound HTTPS (`443/tcp`) for OpenCode Go (`opencode.ai`), MongoDB Atlas and GitHub.
 
 ---

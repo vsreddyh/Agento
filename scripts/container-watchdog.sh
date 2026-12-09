@@ -65,7 +65,7 @@ command -v info >/dev/null 2>&1 || info() { echo -e "\033[0;32m[INFO]\033[0m  $*
 
 # Long-running compose services only: retention is one-shot, so an exited
 # retention record is healthy and must never trigger a recreate.
-SERVICES="health-api proxy"
+SERVICES="health-api proxy wol-relay"
 # A non-healthy container is only recreated once its failing streak passes
 # this: "unhealthy" already implies retries exhausted (10 x 10s). Boots need
 # no bar here — "starting" containers are hands-off before the streak is

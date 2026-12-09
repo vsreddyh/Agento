@@ -95,7 +95,7 @@ sample() {
 # which skips anything else, so container columns must never ride along
 # (#644: a dead upstream shows up here as a sample, not just as an app
 # 502). Missing container: running=0, health=missing, streak=-1.
-CONTAINER_SERVICES="health-api proxy"
+CONTAINER_SERVICES="health-api proxy wol-relay"
 
 container_state() {
     local svc="$1" name running health streak

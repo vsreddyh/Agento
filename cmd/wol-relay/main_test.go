@@ -1,0 +1,214 @@
+package main
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+const testToken = "0123456789abcdef0123456789abcdef"
+
+// fakeClock drives the expiry and cooldown rules from a test instead of from
+// the wall clock, so the 90s / 2s boundaries are exercised in microseconds.
+type fakeClock struct{ t time.Time }
+
+func (c *fakeClock) now() time.Time          { return c.t }
+func (c *fakeClock) advance(d time.Duration) { c.t = c.t.Add(d) }
+func newFakeRelay(c *fakeClock) *relay       { r := newRelay(testToken); r.now = c.now; return r }
+func newTestRelay() (*relay, *fakeClock) {
+	c := &fakeClock{t: time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)}
+	return newFakeRelay(c), c
+}
+
+func do(h http.Handler, method, target, token string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, target, nil)
+	if token != "" {
+		req.Header.Set("X-Wol-Token", token)
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	return w
+}
+
+func TestHealth(t *testing.T) {
+	r, _ := newTestRelay()
+	w := do(r.routes(), http.MethodGet, "/health", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("got %d, want 200", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), `"status":"ok"`) {
+		t.Fatalf("got %s", w.Body.String())
+	}
+}
+
+func TestWakeRejectsBadToken(t *testing.T) {
+	r, _ := newTestRelay()
+	h := r.routes()
+	for _, token := range []string{"", "wrong"} {
+		w := do(h, http.MethodPost, "/wake", token)
+		if w.Code != http.StatusUnauthorized {
+			t.Fatalf("token %q: got %d, want 401", token, w.Code)
+		}
+	}
+	// The poll side is the same credential: a wrong token must not be able to
+	// consume somebody else's queued wake.
+	if w := do(h, http.MethodGet, "/poll", "wrong"); w.Code != http.StatusUnauthorized {
+		t.Fatalf("poll: got %d, want 401", w.Code)
+	}
+}
+
+func TestWakeThenPollDeliversOnce(t *testing.T) {
+	r, _ := newTestRelay()
+	h := r.routes()
+
+	w := do(h, http.MethodPost, "/wake", testToken)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("wake: got %d, want 202", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), `"queued":true`) {
+		t.Fatalf("wake body: %s", w.Body.String())
+	}
+
+	w = do(h, http.MethodGet, "/poll", testToken)
+	if w.Code != http.StatusOK {
+		t.Fatalf("poll: got %d, want 200", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), `"action":"wake"`) {
+		t.Fatalf("poll body: %s", w.Body.String())
+	}
+
+	// Exactly once: the flag is spent, so the next poll is an empty 204.
+	w = do(h, http.MethodGet, "/poll", testToken)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("second poll: got %d, want 204", w.Code)
+	}
+	if w.Body.Len() != 0 {
+		t.Fatalf("second poll body: %q, want empty", w.Body.String())
+	}
+}
+
+func TestWakeAcceptsQueryToken(t *testing.T) {
+	r, _ := newTestRelay()
+	h := r.routes()
+	w := do(h, http.MethodPost, "/wake?token="+testToken, "")
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("got %d, want 202", w.Code)
+	}
+}
+
+func TestWakeRequiresPost(t *testing.T) {
+	r, _ := newTestRelay()
+	h := r.routes()
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		w := do(h, method, "/wake", testToken)
+		if w.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s /wake: got %d, want 405", method, w.Code)
+		}
+		if allow := w.Header().Get("Allow"); allow != "POST" {
+			t.Fatalf("%s /wake Allow: got %q, want POST", method, allow)
+		}
+	}
+	// A queued wake must not be spendable by a POST either.
+	if w := do(h, http.MethodPost, "/poll", testToken); w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /poll: got %d, want 405", w.Code)
+	}
+	if w := do(h, http.MethodGet, "/poll", testToken); w.Code != http.StatusNoContent {
+		t.Fatalf("nothing was queued, got %d, want 204", w.Code)
+	}
+}
+
+func TestWakeRateLimited(t *testing.T) {
+	r, clock := newTestRelay()
+	h := r.routes()
+
+	if w := do(h, http.MethodPost, "/wake", testToken); w.Code != http.StatusAccepted {
+		t.Fatalf("first wake: got %d, want 202", w.Code)
+	}
+	w := do(h, http.MethodPost, "/wake", testToken)
+	if w.Code != http.StatusTooManyRequests {
+		t.Fatalf("immediate second wake: got %d, want 429", w.Code)
+	}
+	if !strings.Contains(w.Body.String(), `"error":"rate_limited"`) {
+		t.Fatalf("body: %s", w.Body.String())
+	}
+	// The rejected wake must not have refreshed the cooldown: after the window
+	// the next one is accepted again.
+	clock.advance(wakeCooldown)
+	if w := do(h, http.MethodPost, "/wake", testToken); w.Code != http.StatusAccepted {
+		t.Fatalf("wake after cooldown: got %d, want 202", w.Code)
+	}
+}
+
+func TestPendingExpires(t *testing.T) {
+	r, clock := newTestRelay()
+	h := r.routes()
+
+	if w := do(h, http.MethodPost, "/wake", testToken); w.Code != http.StatusAccepted {
+		t.Fatalf("wake: got %d, want 202", w.Code)
+	}
+	clock.advance(pendingTTL + time.Second)
+	// A stale wake is dropped, not delivered: waking the LAN two minutes after
+	// the phone asked is worse than dropping it.
+	if w := do(h, http.MethodGet, "/poll", testToken); w.Code != http.StatusNoContent {
+		t.Fatalf("stale poll: got %d, want 204", w.Code)
+	}
+}
+
+// A long-poll waiting on the flag has to notice a wake that lands while it is
+// held open, and return it to that poll rather than to the next one.
+func TestPollLongWaitReturnsWhenQueued(t *testing.T) {
+	r := newRelay(testToken)
+	h := r.routes()
+
+	got := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		got <- do(h, http.MethodGet, "/poll?wait=5", testToken)
+	}()
+	time.Sleep(150 * time.Millisecond)
+
+	if w := do(h, http.MethodPost, "/wake", testToken); w.Code != http.StatusAccepted {
+		t.Fatalf("wake: got %d, want 202", w.Code)
+	}
+
+	select {
+	case w := <-got:
+		if w.Code != http.StatusOK {
+			t.Fatalf("long poll: got %d, want 200", w.Code)
+		}
+		if !strings.Contains(w.Body.String(), `"action":"wake"`) {
+			t.Fatalf("long poll body: %s", w.Body.String())
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("long poll did not return after a wake was queued")
+	}
+}
+
+func TestWaitForClamps(t *testing.T) {
+	cases := []struct {
+		query string
+		want  time.Duration
+	}{
+		{"", 0},
+		{"?wait=0", 0},
+		{"?wait=-3", 0},
+		{"?wait=abc", 0},
+		{"?wait=1", time.Second},
+		{"?wait=99", maxWait},
+	}
+	for _, c := range cases {
+		req := httptest.NewRequest(http.MethodGet, "/poll"+c.query, nil)
+		if got := waitFor(req); got != c.want {
+			t.Fatalf("%q: got %v, want %v", c.query, got, c.want)
+		}
+	}
+}
+
+func TestUnknownPathIs404(t *testing.T) {
+	r, _ := newTestRelay()
+	w := do(r.routes(), http.MethodGet, "/nope", testToken)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("got %d, want 404", w.Code)
+	}
+}
