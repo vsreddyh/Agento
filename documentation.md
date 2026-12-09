@@ -39,14 +39,14 @@ The stack runs a health/domain API, an nginx proxy, a scheduled retention job an
 
   Retention ─────────────► one-shot container (cron 03:00 / on start)
 
-  Phone (anywhere) ──► POST /wake ──► wol-relay (:8090) ◄── GET /poll ── ESP32
-                                    (one pending flag)                (home LAN)
+  Phone (anywhere) ──► POST /wol/wake ──► proxy ──► wol-relay ◄── GET /wol/poll ── ESP32
+                                                  (one pending flag)            (home LAN)
 ```
 
 - **health-api**: Go service (`cmd/health-api/main.go`, net/http) on container port `:8000` (compose default host publish `:8001`, `HEALTH_HOST_PORT` remaps the host side). Serves sync, tasks, projects and files<!-- #584 TEMP-REMOVE (∃-Mail): , and ∃-Mail reports -->, and writes them to MongoDB.
-- **proxy**: nginx single entrypoint (`:8080` compose default, `APP_PORT` remaps; `docker/proxy/nginx.conf`) — routes `/api/*` and `/health` → health-api. The app's one Server URL points here.
+- **proxy**: nginx single entrypoint (`:8080` compose default, `APP_PORT` remaps; `docker/proxy/nginx.conf`) — routes `/api/*`, `/health` → health-api and `/wol/*` → wol-relay. The app's one Server URL points here.
 - **retention**: one-shot retention job executing the `retention` Go binary (`cmd/retention/main.go`) via cron or on stack start.
-- **wol-relay**: token-authenticated Wake-on-LAN queue (`cmd/wol-relay/main.go`, stdlib only) on container port `:8000` (compose default host publish `:8090`, `WOL_HOST_PORT` remaps). An ESP32 on a home LAN behind CGNAT polls `GET /poll`; a phone anywhere sends `POST /wake`, both with `X-Wol-Token` (or `?token=`). One pending flag, 90s TTL, at most one accepted wake per 2s, `?wait=SECONDS` long-poll up to 25s, no storage and no database — a restart costs one lost wake. `WOL_TOKEN` is the only credential; an empty one stops the binary at boot. The port must be reachable from the internet (`ufw allow 8090/tcp`), because the ESP32 polls it from behind CGNAT.
+- **wol-relay**: token-authenticated Wake-on-LAN queue (`cmd/wol-relay/main.go`, stdlib only) on container port `:8000` (compose default host publish `:8090`, `WOL_HOST_PORT` remaps). It is published to the internet **through the proxy**, not on its own port: `location /wol/` in `docker/proxy/nginx.conf` strips the prefix and forwards to `wol-relay:8000`, so the public routes are `GET /wol/poll` (the ESP32 long-polls), `POST /wol/wake` (the phone triggers) and the one-button page at `/wol/`. The host publish on `:8090` stays for LAN/manual use only; on a host behind provider NAT it is not reachable from outside and does not need to be. An ESP32 on a home LAN behind CGNAT polls `GET /poll`; a phone anywhere sends `POST /wake`, both with `X-Wol-Token` (or `?token=` for a manual curl). One pending flag, 90s TTL, at most one accepted wake per 2s, `?wait=SECONDS` long-poll up to 25s, no storage and no database — a restart costs one lost wake. `WOL_TOKEN` is the only credential; an empty one stops the binary at boot. The page reads the token from the URL fragment (`/wol/#TOKEN`) or localStorage and sends it as a header, so it never appears in access logs.
 - **Development Isolation**: all database operations go to the Atlas `MONGODB_URI` — point dev checkouts at a separate database to keep prod data untouched (see [Development Mode Isolation](#development-mode-isolation) for which of an exported variable or `.env` wins, per entry point).
 
 ---

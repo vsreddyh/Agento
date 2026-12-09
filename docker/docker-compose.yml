@@ -100,8 +100,11 @@ services:
   # podman-compose command — health-api and proxy included — die with
   # "set WOL_TOKEN in .env" on any checkout whose .env was just copied from
   # .env.example. A missing relay must not block the sync stack.
-  # App side: POST http://<host>:${WOL_HOST_PORT:-8090}/wake with
-  # `X-Wol-Token: $WOL_TOKEN`.
+  # Public side: the proxy's `/wol/` route on APP_PORT (docker/proxy/
+  # nginx.conf) — the phone POSTs /wol/wake with `X-Wol-Token: $WOL_TOKEN`
+  # and the ESP32 polls /wol/poll. The published host port below is for LAN
+  # and manual use; on a provider-NAT host it is not internet-reachable and
+  # does not need to be.
   # ──────────────────────────────────────────────────────
   wol-relay:
     build:
