@@ -107,7 +107,7 @@ internal fun WakeSection() {
                         result.fold(
                             onSuccess = {
                                 note = (if (sleeping) "Sleep queued; " else "Wake queued; ") +
-                                    "waiting for the laptop (up to a minute)…"
+                                    "waiting for the laptop (up to ~90s)…"
                                 error = ""
                             },
                             onFailure = { error = it.message ?: "Command failed" },
@@ -119,7 +119,7 @@ internal fun WakeSection() {
                                 note = if (changed.active) "Device is awake." else "Device is asleep."
                             } else {
                                 note = "No change yet. The laptop reports within about a " +
-                                    "minute; retry if it stays the same."
+                                    "minute and a half; retry if it stays the same."
                                 refresh()
                             }
                         }
