@@ -43,8 +43,10 @@ COPY --from=build /out/wol-relay /usr/local/bin/wol-relay
 
 EXPOSE 8000
 
-# The binary listens on ":8000" by default (WOL_LISTEN overrides it), and the
-# compose mapping only ever changes the HOST side.
+# The binary listens on ":8000" by default (WOL_LISTEN overrides it when the
+# binary runs directly); compose does not pass WOL_LISTEN — the container and
+# both healthchecks are pinned to :8000, and the mapping only changes the HOST
+# side.
 HEALTHCHECK --interval=10s --timeout=5s --retries=10 \
   CMD curl -f http://localhost:8000/health || exit 1
 

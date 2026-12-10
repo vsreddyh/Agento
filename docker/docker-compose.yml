@@ -97,11 +97,12 @@ services:
   # ──────────────────────────────────────────────────────
   # Wake-on-LAN relay — a tiny token-authenticated queue. An ESP32 on a
   # home LAN behind CGNAT cannot accept an inbound connection, so it polls
-  # /poll here; the phone POSTs /wake from anywhere. One pending flag, 90s
-  # TTL, no storage, no database. WOL_TOKEN from root .env is the only
-  # credential, and an empty one stops the binary at boot (`log.Fatal`, so
-  # the container restart-loops and its healthcheck stays red) rather than
-  # serving an unauthenticated relay. Deliberately `:-` and not `:?`: podman-
+  # `/wol/poll` through the proxy; the app queues via health-api's
+  # `/api/device*`. One pending flag per queue, 90s TTL, no storage, no
+  # database. WOL_TOKEN from root .env is the only credential, and an empty
+  # one stops the binary at boot (`log.Fatal`): the container shows
+  # `Exited (1)` and restart-loops, never healthy, rather than serving an
+  # unauthenticated relay. Deliberately `:-` and not `:?`: podman-
   # compose substitutes at parse time, so a `:?` here would make EVERY
   # podman-compose command — health-api and proxy included — die with
   # "set WOL_TOKEN in .env" on any checkout whose .env was just copied from

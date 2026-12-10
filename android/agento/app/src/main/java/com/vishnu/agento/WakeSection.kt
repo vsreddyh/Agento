@@ -54,6 +54,19 @@ internal fun WakeSection() {
 
     LaunchedEffect(Unit) { refresh() }
 
+    // The relay calls the laptop active while a heartbeat arrived within 60s,
+    // and the agent beats once per ~20s poll cycle. A command therefore shows
+    // up on a minute scale, so read until the state flips rather than treating
+    // a 2-second-old answer as the result.
+    suspend fun waitForState(expected: Boolean): DeviceStatus? {
+        repeat(18) {
+            delay(5_000)
+            val next = DeviceApi(context).status().getOrNull() ?: return@repeat
+            if (next.active == expected) return next
+        }
+        return null
+    }
+
     SectionCard(
         title = "Wake up device",
         subtitle = "Queues a wake for the ESP32 on the home LAN, or suspends the laptop so it " +
@@ -93,15 +106,23 @@ internal fun WakeSection() {
                         }
                         result.fold(
                             onSuccess = {
-                                note = if (sleeping) "Sleep queued." else "Wake queued."
+                                note = (if (sleeping) "Sleep queued; " else "Wake queued; ") +
+                                    "waiting for the laptop (up to a minute)…"
                                 error = ""
                             },
                             onFailure = { error = it.message ?: "Command failed" },
                         )
-                        // The agent polls every ~20s and the ESP32 the same;
-                        // give the command a beat, then re-read the truth.
-                        delay(2500)
-                        refresh()
+                        if (result.isSuccess) {
+                            val changed = waitForState(expected = !sleeping)
+                            if (changed != null) {
+                                status = changed
+                                note = if (changed.active) "Device is awake." else "Device is asleep."
+                            } else {
+                                note = "No change yet. The laptop reports within about a " +
+                                    "minute; retry if it stays the same."
+                                refresh()
+                            }
+                        }
                         busy = false
                     }
                 },

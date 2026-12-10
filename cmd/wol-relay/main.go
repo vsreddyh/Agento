@@ -291,7 +291,16 @@ func (r *relay) longPoll(w http.ResponseWriter, req *http.Request, claim func() 
 		if left > pollInterval {
 			left = pollInterval
 		}
-		time.Sleep(left)
+		// Return as soon as the client goes away. A phone on a dead radio or a
+		// proxy that gave up must not keep a handler goroutine for the whole
+		// window just so it can write to a closed connection.
+		t := time.NewTimer(left)
+		select {
+		case <-req.Context().Done():
+			t.Stop()
+			return
+		case <-t.C:
+		}
 	}
 }
 
