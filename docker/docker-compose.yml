@@ -1,4 +1,5 @@
-# The whole live stack: health-api, proxy and the one-shot retention job.
+# The whole live stack: health-api, proxy, the wol-relay Wake-on-LAN queue and
+# the one-shot retention job.
 #
 # The agent runtime is gone (#494). T3/opencode runs on the host and talks to
 # the same MongoDB Atlas the phone does; this file no longer carries an agent
@@ -36,6 +37,14 @@ services:
       MONGODB_URI: ${MONGODB_URI:-}
       MONGODB_DB: ${MONGODB_DB:-hermes}
       PASSWORD: ${PASSWORD:-}
+      # Device control (/api/device*) forwards to the wol-relay with this
+      # token, so the app never holds a second credential. Empty means the
+      # endpoints answer 503, which is better than the relay rejecting an
+      # empty header as a 401 the app would read as "wrong password".
+      WOL_TOKEN: ${WOL_TOKEN:-}
+      # Defaults to the sibling relay; interpolated so a WOL_RELAY_URL in the
+      # root .env can point health-api at a relay outside this compose project.
+      WOL_RELAY_URL: ${WOL_RELAY_URL:-http://wol-relay:8000}
       # This service is a long-lived Go process whose heap is almost entirely
       # request-scoped, so halving the growth target is expected to cut its
       # resident set at a CPU cost this box is nowhere near paying — expected,
@@ -85,6 +94,44 @@ services:
       timeout: 5s
       retries: 10
       start_period: 10s
+    restart: unless-stopped
+
+  # ──────────────────────────────────────────────────────
+  # Wake-on-LAN relay — a tiny token-authenticated queue. An ESP32 on a
+  # home LAN behind CGNAT cannot accept an inbound connection, so it polls
+  # `/wol/poll` through the proxy; the app queues via health-api's
+  # `/api/device*`. One pending flag per queue, 90s TTL, no storage, no
+  # database. WOL_TOKEN from root .env is the only credential, and an empty
+  # one stops the binary at boot (`log.Fatal`): the container shows
+  # `Exited (1)` and restart-loops, never healthy, rather than serving an
+  # unauthenticated relay. Deliberately `:-` and not `:?`: podman-
+  # compose substitutes at parse time, so a `:?` here would make EVERY
+  # podman-compose command — health-api and proxy included — die with
+  # "set WOL_TOKEN in .env" on any checkout whose .env was just copied from
+  # .env.example. A missing relay must not block the sync stack.
+  # Public side: the proxy's `/wol/` route on APP_PORT (docker/proxy/
+  # nginx.conf) — the phone POSTs /wol/wake with `X-Wol-Token: $WOL_TOKEN`
+  # and the ESP32 polls /wol/poll. The published host port below is for LAN
+  # and manual use; on a provider-NAT host it is not internet-reachable and
+  # does not need to be.
+  # ──────────────────────────────────────────────────────
+  wol-relay:
+    build:
+      context: ..
+      dockerfile: docker/wol-relay/Dockerfile
+    user: "1000:1000"
+    ports:
+      # HOST port only: the container always listens on 8000 (main.go's
+      # default Addr and the healthcheck URL), so change only the host
+      # mapping, never the container side.
+      - "${WOL_HOST_PORT:-8090}:8000"
+    environment:
+      WOL_TOKEN: ${WOL_TOKEN:-}
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
     restart: unless-stopped
 
   # ──────────────────────────────────────────────────────

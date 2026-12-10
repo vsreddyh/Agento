@@ -20,7 +20,7 @@ Deep dive into every component of the Agento stack. For a fast start, refer to [
 
 ## System Architecture
 
-The stack runs a health/domain API, an nginx proxy and a scheduled retention job — **fully in containers**. Everything is defined in a single Compose file ([`docker/docker-compose.yml`](docker/docker-compose.yml)). The agent no longer runs in this stack: T3/opencode runs on the host (#494).
+The stack runs a health/domain API, an nginx proxy, a scheduled retention job and a Wake-on-LAN relay — **fully in containers**. Everything is defined in a single Compose file ([`docker/docker-compose.yml`](docker/docker-compose.yml)). The agent no longer runs in this stack: T3/opencode runs on the host (#494).
 
 <!-- #584 TEMP-REMOVE (∃-Mail): architecture diagram below omits the reports MCP; restore `,reports`. -->
 ```
@@ -38,11 +38,37 @@ The stack runs a health/domain API, an nginx proxy and a scheduled retention job
   of its own, though an inherited shell variable still passes through).
 
   Retention ─────────────► one-shot container (cron 03:00 / on start)
+
+  Phone app ───► proxy ─► /api/device/* ─► health-api ─► wol-relay
+  (app password)             (WOL_TOKEN)
+  ESP32 (home LAN) ─► proxy ─► /wol/poll ─────────────────► wol-relay
+  Laptop agent (sleep) ─► proxy ─► /wol/agent/poll ───────► wol-relay
+  Laptop agent (active) ► proxy ─► /wol/heartbeat ────────► wol-relay
 ```
 
+Every public arrow goes through the proxy (`:8080`, `APP_PORT`); the published `8090` serves the same routes bare (`/poll`, `/agent/poll`, …) and is LAN/manual only.
+
 - **health-api**: Go service (`cmd/health-api/main.go`, net/http) on container port `:8000` (compose default host publish `:8001`, `HEALTH_HOST_PORT` remaps the host side). Serves sync, tasks, projects and files<!-- #584 TEMP-REMOVE (∃-Mail): , and ∃-Mail reports -->, and writes them to MongoDB.
-- **proxy**: nginx single entrypoint (`:8080` compose default, `APP_PORT` remaps; `docker/proxy/nginx.conf`) — routes `/api/*` and `/health` → health-api. The app's one Server URL points here.
+- **proxy**: nginx single entrypoint (`:8080` compose default, `APP_PORT` remaps; `docker/proxy/nginx.conf`) — routes `/api/*`, `/health` → health-api and `/wol/*` → wol-relay. The app's one Server URL points here.
 - **retention**: one-shot retention job executing the `retention` Go binary (`cmd/retention/main.go`) via cron or on stack start.
+- **wol-relay**: token-authenticated Wake-on-LAN queue (`cmd/wol-relay/main.go`, stdlib only) on container port `:8000` (compose default host publish `:8090`, `WOL_HOST_PORT` remaps). The internet path is the proxy, not that port: `location /wol/` in `docker/proxy/nginx.conf` strips the prefix and forwards to `wol-relay:8000`, so the public routes are `GET /wol/poll` (the ESP32 long-polls), `POST /wol/wake` (a direct trigger), the laptop agent's `POST /wol/heartbeat` + `GET /wol/agent/poll`, and the one-button page at `/wol/`. Against the published port the same routes are **bare** (`GET /poll`, `POST /wake`, …): the `/wol/` prefix exists only on the proxy, so a client pointed at `APP_PORT` must include it. The host publish on `:8090` stays for LAN/manual use only; on a host behind provider NAT it is not reachable from outside and does not need to be. One pending flag per queue, 90s TTL, at most one accepted command per 2s per queue, `?wait=SECONDS` long-poll up to 25s, no storage and no database — a restart costs one lost command. `WOL_TOKEN` is the only credential; an empty one makes the binary `log.Fatal` at boot, so the container restart-loops (`Exited (1)`) instead of serving an unauthenticated relay. Clients send it as `X-Wol-Token`; `?token=` still works for a manual curl but lands in the proxy/nginx access log, so prefer the header (the page uses the URL fragment + localStorage for the same reason). The container always listens on `:8000` — compose does not pass `WOL_LISTEN` and both healthchecks hardcode `localhost:8000`, so that variable only matters when running the binary directly. On a fresh checkout with the default empty `WOL_TOKEN` the relay restart-loops and the watchdog keeps recreating it while a sibling service is up: set the token (or `hermes.sh stop`) — it never blocks the sync stack.
+- **Device control (app)**: `cmd/health-api/device.go` exposes `GET /api/device` (`{"active":bool,"lastSeen":"…"}`), `POST /api/device/wake` and `POST /api/device/sleep`, authed by the normal app password. health-api forwards them to the relay with `WOL_TOKEN` (compose passes `${WOL_TOKEN}` and defaults `WOL_RELAY_URL` to `http://wol-relay:8000`, overridable from `.env`), so the app never holds the relay token. The app's Settings → **Wake up device** section reads `/api/device` and shows **Wake up** when inactive or **Sleep** when active. `active` means the laptop agent beat within 60s.
+
+### Laptop agent (wake target)
+
+The wake target runs [`scripts/wol-agent.sh`](scripts/wol-agent.sh): it heartbeats every poll cycle and long-polls `/wol/agent/poll`, running `systemctl suspend` when a sleep is queued. Install it on the laptop:
+
+```bash
+sudo install -m 0755 scripts/wol-agent.sh /usr/local/bin/wol-agent.sh
+sudo install -m 0644 scripts/wol-agent.service /etc/systemd/system/wol-agent.service
+sudo install -d -m 0755 /etc/agento
+sudo sh -c 'printf "WOL_RELAY_URL=%s\nWOL_TOKEN=%s\n" \
+  "http://<host>:<APP_PORT>/wol" "<WOL_TOKEN>" > /etc/agento/wol-agent.env'
+sudo chmod 0600 /etc/agento/wol-agent.env
+sudo systemctl daemon-reload && sudo systemctl enable --now wol-agent.service
+```
+
+The action is **suspend, not power-off**, on purpose: this laptop's Ethernet is a USB adapter, and a full shutdown cuts its power, so nothing can receive the magic packet. Suspend keeps the NIC armed (see `wol-ethernet-only` rules on the target).
 - **Development Isolation**: all database operations go to the Atlas `MONGODB_URI` — point dev checkouts at a separate database to keep prod data untouched (see [Development Mode Isolation](#development-mode-isolation) for which of an exported variable or `.env` wins, per entry point).
 
 ---
@@ -149,14 +175,14 @@ All container management is orchestrated through [`scripts/hermes.sh`](scripts/h
 
 ### `init`
 1. Verifies host dependencies (podman, compose, python3, curl, cron) and installs missing requirements.
-2. Builds the `health-api` and `retention` images.
+2. Builds the `health-api`, `retention` and `wol-relay` images.
 3. Initializes root `.env` from `.env.example` if not already present.
 4. Installs the daily data retention cron job (runs daily at 03:00), the sysmon sampler, and the container watchdog (every minute).
 5. Installs the Google Workspace/Gmail MCP server into `.workspace-mcp/venv` (`./scripts/build-workspace-mcp.sh`). A failure warns instead of aborting — the container stack does not need it.
 
 ### `container-watchdog` (every minute, via cron)
 
-Podman can report a dead container as `Up (healthy)` (#644): when the process exits and conmon dies with it, no exit file is written, `restart: unless-stopped` is never evaluated, and the health check fails forever against a container that no longer exists. [`scripts/container-watchdog.sh`](scripts/container-watchdog.sh) `check` runs every minute and force-recreates a long-running service (`health-api`, `proxy` — the one-shot `retention` job is excluded) whose record is wrong: running but `podman exec`-refused *twice* a few seconds apart (process gone — one refusal never recreates), health non-healthy past the failing-streak bar (*starting* containers are always hands-off while booting, as is a running container with no health data at all — `none`, whose only liveness check is the exec probe above), or exited/missing while a sibling service still runs (a bare `podman stop` leaves an exited record; `hermes.sh stop`/`clean` remove everything and read as intentionally down — as does a fully stopped stack where records remain but no sibling is genuinely up, e.g. stopping both services for maintenance). Recreate is `podman rm -f <name>` + `podman-compose --env-file .env -f docker/docker-compose.yml up -d <service>` from the repo root (exit code, OOM flag and daemon error plus a bounded log tail are written to the log first, on every recreate path — `rm -f` destroys all of them) (the `podman_compose()` wrapper in [`scripts/lib/common.sh`](scripts/lib/common.sh) supplies those flags — without `--env-file`, compose reads `.env` from `docker/` and every secret falls back empty): plain `up -d` keeps a stale-"running" record, so the record has to go first. Findings land in `run/container-watchdog.log`; a healthy run is silent, as is a steady down state — only the transitions log. A first run that finds the stack down logs too (no silent baseline for an outage), and a down transition while podman itself is unreachable logs its own line (`podman unreachable …`) instead of the down one, so a sudo failure never masquerades as a deliberate stop. Retries continue on later runs only while a sibling service is still live; with no live service the watchdog stands down entirely, so a persistently failing `up -d` (bad `.env`, pull failure, full disk) needs a manual `hermes.sh restart` — nothing pages, so the `RECREATE FAILED` line in the log is the signal. The watchdog only recreates containers it can see: with podman itself down or unreachable there is nothing to act on (it never starts podman), and the down-transition line is the record. Both services are expected to be always up: a lone `podman stop` is recreated within a minute by design — hold one service still with `podman pause` (pausing exempts only that service; the other still heals beside it), or take the whole stack down with `hermes.sh stop` for maintenance. Discovery and mutation agree on one store per run: the picker prefers the store that actually holds this checkout's (verified) containers, so a working-but-empty user socket does not shadow a root-owned stack — only when neither store has anything does the socket decide. `sudo` runs non-interactively (`-n`), so cron never blocks on a password prompt; a root-owned stack therefore needs NOPASSWD for those commands (or a user socket that answers, since *some* socket must).
+Podman can report a dead container as `Up (healthy)` (#644): when the process exits and conmon dies with it, no exit file is written, `restart: unless-stopped` is never evaluated, and the health check fails forever against a container that no longer exists. [`scripts/container-watchdog.sh`](scripts/container-watchdog.sh) `check` runs every minute and force-recreates a long-running service (`health-api`, `proxy`, `wol-relay` — the one-shot `retention` job is excluded) whose record is wrong: running but `podman exec`-refused *twice* a few seconds apart (process gone — one refusal never recreates), health non-healthy past the failing-streak bar (*starting* containers are always hands-off while booting, as is a running container with no health data at all — `none`, whose only liveness check is the exec probe above), or exited/missing while a sibling service still runs (a bare `podman stop` leaves an exited record; `hermes.sh stop`/`clean` remove everything and read as intentionally down — as does a fully stopped stack where records remain but no sibling is genuinely up, e.g. stopping every long-running service for maintenance). Recreate is `podman rm -f <name>` + `podman-compose --env-file .env -f docker/docker-compose.yml up -d <service>` from the repo root (exit code, OOM flag and daemon error plus a bounded log tail are written to the log first, on every recreate path — `rm -f` destroys all of them) (the `podman_compose()` wrapper in [`scripts/lib/common.sh`](scripts/lib/common.sh) supplies those flags — without `--env-file`, compose reads `.env` from `docker/` and every secret falls back empty): plain `up -d` keeps a stale-"running" record, so the record has to go first. Findings land in `run/container-watchdog.log`; a healthy run is silent, as is a steady down state — only the transitions log. A first run that finds the stack down logs too (no silent baseline for an outage), and a down transition while podman itself is unreachable logs its own line (`podman unreachable …`) instead of the down one, so a sudo failure never masquerades as a deliberate stop. Retries continue on later runs only while a sibling service is still live; with no live service the watchdog stands down entirely, so a persistently failing `up -d` (bad `.env`, pull failure, full disk) needs a manual `hermes.sh restart` — nothing pages, so the `RECREATE FAILED` line in the log is the signal. The watchdog only recreates containers it can see: with podman itself down or unreachable there is nothing to act on (it never starts podman), and the down-transition line is the record. All long-running services are expected to be always up: a lone `podman stop` is recreated within a minute by design — hold one service still with `podman pause` (pausing exempts only that service; the others still heal beside it), or take the whole stack down with `hermes.sh stop` for maintenance. Discovery and mutation agree on one store per run: the picker prefers the store that actually holds this checkout's (verified) containers, so a working-but-empty user socket does not shadow a root-owned stack — only when neither store has anything does the socket decide. `sudo` runs non-interactively (`-n`), so cron never blocks on a password prompt; a root-owned stack therefore needs NOPASSWD for those commands (or a user socket that answers, since *some* socket must).
 
 The cron installs on `hermes.sh init` (or immediately via `scripts/container-watchdog.sh install`) — `start`/`restart` never install it, so existing hosts need one of those two before the watchdog is live.
 
@@ -321,6 +347,11 @@ All settings are configured in the single root `.env` file:
 | `MONGODB_URI` | **Yes** | Remote MongoDB connection string |
 | `MONGODB_DB` | No | Target MongoDB database name (default: `hermes`) |
 | `PASSWORD` | **Yes** | Single password for the Android app's bearer authentication |
+| `WOL_TOKEN` | For the relay | Relay token (`openssl rand -hex 32`): the ESP32 and the laptop agent send it, and health-api adds it for `/api/device*`. Empty ⇒ the relay restart-loops (`Exited`) and device control answers 503; the rest of the stack is unaffected |
+| `WOL_HOST_PORT` | No | Host-side publish for the relay (default `8090`, LAN/manual only) |
+| `WOL_RELAY_URL` | No | Base URL health-api uses for the relay; compose defaults it to `http://wol-relay:8000` and passes a `.env` value through, so set it to point at a relay outside this compose project |
+
+The relay's own `WOL_LISTEN` is binary-only (compose and both healthchecks are pinned to `:8000`). [`README.md`](README.md) and [`.env.example`](.env.example) carry the same list when you need a copy-paste starting point.
 
 Every `PI_*` variable and `VPS_SSH_DIR` was removed with the agent container in #494.
 

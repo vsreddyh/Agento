@@ -20,7 +20,8 @@
   `start|stop|restart|init|clean`, recreating containers, editing the live
   `.env`, touching MongoDB data. No surprise restarts.
 - There is no agent container any more (#494): T3/opencode runs on the host,
-  and the compose stack below is `health-api` + `proxy` + `retention` only.
+  and the compose stack below is `health-api` + `proxy` + `retention` +
+  `wol-relay` only.
   The script name `scripts/hermes.sh` is a leftover from the Hermes era and is
   kept so the cron/sysmon helpers and the docs keep pointing at something real.
 
@@ -46,6 +47,12 @@ Agento (Android) ──► proxy (:8080 compose default — APP_PORT remaps)
 T3/opencode (host) ──► scripts/mcp-run.sh <server> ──► bin/{task-manager,project-manager,miser-money,cookbook,health-check}
                        └─► scripts/workspace-mcp.sh ──► .workspace-mcp/venv (Gmail: read + labels)
 MongoDB (Atlas)  •  retention (one-shot container)
+Phone app ───► proxy ─► /api/device/* ─► health-api ─► wol-relay
+                 (app password)   (WOL_TOKEN)
+ESP32 (home LAN, behind CGNAT) ─► proxy ─► /wol/poll ───────────► wol-relay
+Laptop agent (sleep) ─► proxy ─► /wol/agent/poll ───────────────► wol-relay
+Laptop agent (active) ► proxy ─► /wol/heartbeat ────────────────► wol-relay
+(the published 8090 is bare /poll, /agent/poll, … — LAN/manual only)
 workspace/portals + workspace/portfolio-resume stay on disk, orphaned (retired story/resumes checkouts, unmanaged)
 ```
 
@@ -79,12 +86,21 @@ workspace/portals + workspace/portfolio-resume stay on disk, orphaned (retired s
 - `cmd/mongo` = shared MongoDB CLI; `cmd/retention` = data lifecycle (both Go).
   `MONGODB_URI`/`MONGODB_DB` in root `.env` (Atlas, all environments).
 - Podman: `docker/docker-compose.yml` = the whole stack (health-api
-   + proxy + retention) — the ONLY compose file. All environments run the
+   + proxy + retention + wol-relay) — the ONLY compose file. All environments run the
    same file against the Atlas `MONGODB_URI`. `PASSWORD` and the Mongo
    variables are injected via compose `environment:` interpolation from the
    root `.env`; `podman_compose()` always passes `--env-file "$REPO/.env"`
    (compose otherwise looks for `.env` in the compose file's dir and every
-   `${VAR}` silently falls back empty/default). The Hermes `gateway` service,
+   `${VAR}` silently falls back empty/default). `wol-relay` (port 8090 compose
+   default — `WOL_HOST_PORT` remaps) has no Mongo and no state: a
+   token-authenticated (`WOL_TOKEN`) queue an ESP32 behind CGNAT polls, plus a
+   separate agent queue for a laptop's sleep/heartbeat. It is usually reached
+   through the proxy's `/wol/` route rather than its own port, so a host with
+   one public HTTP port still works; the app queues wakes and sleeps through
+   health-api's `/api/device*`, which adds the relay token server-side.
+   `podman build -f docker/wol-relay/Dockerfile .` is
+   hermetic — the relay is stdlib-only, so its build stage copies `go.mod` but
+   runs no `go mod download`. The Hermes `gateway` service,
    `test/Dockerfile`, `docker/pi/`, `cmd/pi-gateway/` and the tracked
    `gateway/` config are gone; `gateway/` on disk is untracked runtime state only.
 - Agent: `opencode.json` wires the five kept MCP servers (`task-manager`,

@@ -95,7 +95,7 @@ sample() {
 # which skips anything else, so container columns must never ride along
 # (#644: a dead upstream shows up here as a sample, not just as an app
 # 502). Missing container: running=0, health=missing, streak=-1.
-CONTAINER_SERVICES="health-api proxy"
+CONTAINER_SERVICES="health-api proxy wol-relay"
 
 container_state() {
     local svc="$1" name running health streak
@@ -166,8 +166,8 @@ try:
     if crows:
         # bad = samples needing attention, not samples the watchdog would
         # act on: "unhealthy" (or a stopped container) wants a look, and so
-        # does "none"/"missing" (no health data — rare, both services define
-        # healthchecks). The watchdog deliberately leaves running/none alone
+        # does "none"/"missing" (no health data — rare, all long-running
+        # services define healthchecks). The watchdog deliberately leaves running/none alone
         # (no failing signal; the exec probe is its only check there).
         lines += ["", "containers (last sample + non-healthy samples today):"]
         with open(cfile) as fh:

@@ -1,6 +1,6 @@
 # Agento Android stack
 
-The Agento **Android app** (Tasks/Projects, Task Manager, Files<!-- #584 TEMP-REMOVE (∃-Mail): , ∃-Mail -->, Health Sync, reminders and widgets) against a small Go backend: **`health-api`** for sync and domain data, an nginx **proxy** as the app's single URL, a one-shot **`retention`** job, and remote **MongoDB Atlas**.
+The Agento **Android app** (Tasks/Projects, Task Manager, Files<!-- #584 TEMP-REMOVE (∃-Mail): , ∃-Mail -->, Health Sync, reminders and widgets) against a small Go backend: **`health-api`** for sync and domain data, an nginx **proxy** as the app's single URL, a one-shot **`retention`** job, a token-authenticated **`wol-relay`** queue for remote Wake-on-LAN, and remote **MongoDB Atlas**.
 
 The agent does not run in this stack any more (#494). **T3/opencode runs on the host**, with the kept MCP servers built from this repo (`./scripts/build-mcps.sh` → `bin/<server>`) and wired in `opencode.json`. It reads and writes the same Atlas database the phone uses.
 
@@ -22,14 +22,23 @@ The agent does not run in this stack any more (#494). **T3/opencode runs on the 
                               (Gmail: read + label changes)
 
   Retention ─────────────► one-shot container (cron 03:00 / on start)
+
+  Phone app (anywhere) ───► proxy ─► /api/device/* ─► health-api ─► wol-relay
+  (app password)                       (WOL_TOKEN)
+  ESP32 (CGNAT) ──────────► proxy ─► /wol/poll ───────────────────► wol-relay
+  Laptop agent (sleep) ───► proxy ─► /wol/agent/poll ─────────────► wol-relay
+  Laptop agent (active) ──► proxy ─► /wol/heartbeat ──────────────► wol-relay
 ```
-(Ports are compose defaults: `APP_PORT` / `HEALTH_HOST_PORT` remap the host side.)
+
+Every public arrow goes through the proxy (`:8080`, `APP_PORT`); the published `8090` serves the same routes **bare** (`/poll`, `/agent/poll`, …) and is LAN/manual only.
+(Ports are compose defaults: `APP_PORT` / `HEALTH_HOST_PORT` / `WOL_HOST_PORT` remap the host side.)
 
 | Service | Container / Process | Published Port | Purpose |
 |---|---|---|---|
 | `health-api` | `health-api` container | `8001` (`HEALTH_HOST_PORT` remaps) | Tasks, projects, files<!-- #584 TEMP-REMOVE (∃-Mail): , ∃-Mail reports -->, Health Connect sync for the app; persists to MongoDB |
-| `proxy` | `proxy` container (nginx) | `8080` (`APP_PORT` remaps) | Single app URL: routes `/api/*` and `/health` → health-api |
+| `proxy` | `proxy` container (nginx) | `8080` (`APP_PORT` remaps) | Single app URL: routes `/api/*` and `/health` → health-api, and `/wol/*` → wol-relay |
 | `retention` | `retention` container (one-shot) | — | Data retention policy runner (`cmd/retention`, its own `docker/retention/Dockerfile` image) |
+| `wol-relay` | `wol-relay` container | `8090` (`WOL_HOST_PORT` remaps) | Token-authenticated Wake-on-LAN queue (`cmd/wol-relay`, its own `docker/wol-relay/Dockerfile` image). Through the proxy the paths carry the prefix (`/wol/poll`, `/wol/wake`, `/wol/heartbeat`, `/wol/agent/poll`); the published `8090` serves the same routes **bare** (`/poll`, `/wake`, …) for LAN/manual use. An ESP32 behind CGNAT polls through the proxy, the app queues via `/api/device/*`, and a laptop agent heartbeats and takes its sleep command. No database |
 
 ---
 
@@ -71,7 +80,7 @@ and unmanaged.)
 | Specification | Minimum Requirement | Recommended (Production) | Notes |
 |---|---|---|---|
 | **CPU** | 1 vCPU (x86_64 or ARM64) | 2 vCPUs | Image builds (Go) benefit from multiple cores. |
-| **RAM** | 1 GB RAM | 2 GB RAM | The stack is now `health-api` + nginx + a one-shot retention job; the former ~350 MB agent container is gone. T3/opencode runs on the host when used, and its footprint is the host tool's, not a container's. |
+| **RAM** | 1 GB RAM | 2 GB RAM | The stack is `health-api` + nginx + the small `wol-relay` sidecar + a one-shot retention job; the former ~350 MB agent container is gone. T3/opencode runs on the host when used, and its footprint is the host tool's, not a container's. |
 | **Disk Storage** | 10 GB SSD | 20+ GB SSD | Base images, Go build cache and logs. |
 | **OS** | Linux (Ubuntu 22.04+, Debian 12+, Arch, Fedora) | Ubuntu 22.04/24.04 LTS or Debian 12 | Linux kernel 5.10+ with systemd and package manager (`apt`, `pacman`, or `dnf`). |
 
@@ -83,14 +92,16 @@ and unmanaged.)
 ### Required External Services & API Keys
 - **OpenCode API Key**: `OPENCODE_API_KEY` from [opencode.ai](https://opencode.ai), for T3/opencode on the host.
 - **Android App Password**: `PASSWORD` (single bearer credential for sync; generate with `openssl rand -hex 32`).
+- **Wake-on-LAN token (optional)**: `WOL_TOKEN` for the `wol-relay` service (generate with `openssl rand -hex 32`); with it empty the binary boot-refuses, so the container restart-loops (`Exited (1)`) instead of serving an unauthenticated relay.
 - **MongoDB Cluster**: MongoDB Atlas connection URI (`MONGODB_URI`) and database name (`MONGODB_DB`, default `hermes`) — the single data backend for money/health/cookbook/tasks/projects<!-- #584 TEMP-REMOVE (∃-Mail): /reports -->.
 - **Google Workspace (optional)**: `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` and `USER_GOOGLE_EMAIL` from a Google Cloud **Desktop app** OAuth client with the Gmail API enabled. Gmail for the agent — read plus label changes (mark read/unread, archive, trash), no send, draft, filter management, label management or permanent delete; setup and the headless consent steps are in [`documentation.md`](documentation.md#google-workspace-gmail).
 - (Retired: `USDA_API_KEY` — health-check takes user-supplied macros only. Retired: `API_SERVER_KEY`, `HEALTH_SYNC_TOKEN` — `PASSWORD` is now the only app password. Retired with the agent container: every `PI_*` variable and `VPS_SSH_DIR`.)
 
 ### Network & Firewall Ports
-(Ports are compose defaults: `APP_PORT` / `HEALTH_HOST_PORT` remap the host side.)
+(Ports are compose defaults: `APP_PORT` / `HEALTH_HOST_PORT` / `WOL_HOST_PORT` remap the host side.)
 - Port `${APP_PORT:-8080}/tcp` (App proxy — single URL) — Inbound HTTP access for the Android app (sync, single-password auth). The phone must reach the VPS: public IP + firewall rule; put a TLS reverse proxy in front if exposed publicly. App Settings: Server URL `http://<host>:${APP_PORT:-8080}`, Password = `PASSWORD`.
 - Port `${HEALTH_HOST_PORT:-8001}/tcp` (Health API) — direct access for debugging (same reachability note as the proxy).
+- Port `${WOL_HOST_PORT:-8090}/tcp` (Wake-on-LAN relay) — the relay does **not** need its own public port: the proxy publishes it at `http://<host>:${APP_PORT:-8080}/wol/`, which is the path the ESP32 (behind CGNAT) polls and the app's device control uses. Publish `8090` separately only for a LAN/manual setup, and note that it serves the routes **bare** (`/poll`, `/wake` — no `/wol` prefix). The relay is token-authenticated (`WOL_TOKEN`); the ESP32 and the laptop agent send that token, and health-api adds it for `/api/device*`, so the phone never holds it.
 - Outbound HTTPS (`443/tcp`) for OpenCode Go (`opencode.ai`), MongoDB Atlas and GitHub.
 
 ---
@@ -166,7 +177,7 @@ All services read the same root `.env`, so a dev checkout just points `MONGODB_U
 - **∃-Mail**: the agent-filed report inbox.
 -->
 - **Task widget**: every setting is per placement — custom title, Tasks shown (Open/Done/All), row style and order, section headers, the header's title and count lines, and three independent row-content switches (due date and time, repeat condition, parallel marker), so a placement can show a repeat condition without the date. The list scrolls, or shows a fixed 4/6/8 rows.
-- **Settings sections**: Connection / Health / Appearance / Widget / Notifications / Behaviour / Storage / About, plus app updates and settings backup.
+- **Settings sections**: Connection / Health / Appearance / Widget / Notifications / Behaviour / Wake up device / Storage / About, plus app updates and settings backup.
 - Chat, Skills, Tools, Teach, Memory, Runs, Approvals, Questions, Connectors and model pickers were removed in 8.0.0 (#493); the agent now runs in T3/opencode.
 
 ## Settings Backup (Survives Upgrade, Reinstall, Reinstall-After-Gap)
@@ -210,10 +221,11 @@ Data lifecycle is governed by the `retention` Go binary (`cmd/retention/main.go`
 ├── .workspace-mcp/          # Gmail MCP venv + OAuth token cache (git-ignored runtime state)
 ├── bin/                     # MCP binaries built by scripts/build-mcps.sh (git-ignored)
 ├── docker/
-│   ├── docker-compose.yml   # Unified compose configuration (health-api + proxy + retention)
+│   ├── docker-compose.yml   # Unified compose configuration (health-api + proxy + wol-relay + retention)
 │   ├── health-api/          # Health Connect + domain Go service
 │   ├── retention/           # The one-shot retention image (one Go binary)
-│   └── proxy/               # nginx conf: the app's single URL
+│   ├── wol-relay/           # Wake-on-LAN relay image (cmd/wol-relay)
+│   └── proxy/               # nginx conf: the app's single URL, incl. /wol/
 ├── mcps/
 │   ├── money/               # miser-money MCP (accounts + transactions; code in cmd/ + internal/)
 │   ├── cookbook/            # cookbook MCP (permanent recipe library; code in cmd/ + internal/)
@@ -223,7 +235,8 @@ Data lifecycle is governed by the `retention` Go binary (`cmd/retention/main.go`
 ├── cmd/                     # Go services (each builds to a static binary)
 │   ├── mongo/               # MongoDB CLI helper
 │   ├── retention/           # Data lifecycle prune runner
-│   ├── health-api/          # App backend (sync, tasks, projects, files)
+│   ├── health-api/          # App backend (sync, tasks, projects, files, device control)
+│   ├── wol-relay/           # Wake-on-LAN queue + laptop agent endpoints (stdlib)
 │   ├── miser-money/         # money MCP server (stdio)
 │   ├── cookbook/            # cookbook MCP server (stdio)
 │   ├── health-check/        # health-check MCP server (stdio)
@@ -234,6 +247,8 @@ Data lifecycle is governed by the `retention` Go binary (`cmd/retention/main.go`
     ├── hermes.sh            # Main orchestration CLI
     ├── retention.sh         # Retention execution wrapper
     ├── container-watchdog.sh  # Recreates stale containers (podman says Up, process gone)
+    ├── wol-agent.sh         # Wake-target agent: heartbeat + sleep long-poll
+    ├── wol-agent.service    # systemd unit for wol-agent.sh
     ├── build-mcps.sh        # Builds the kept MCP binaries into bin/
     ├── build-workspace-mcp.sh  # Installs the Gmail MCP server into .workspace-mcp/venv
     ├── workspace-mcp.sh        # Launches it (Gmail: read + label changes) for opencode.json

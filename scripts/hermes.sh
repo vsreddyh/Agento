@@ -3,7 +3,7 @@ set -euo pipefail
 
 # Fully-containerized live stack orchestrator (Podman).
 #
-# The stack is health-api, proxy and the one-shot retention job, all as compose
+# The stack is health-api, proxy, wol-relay and the one-shot retention job, all as compose
 # services in docker/docker-compose.yml, against MongoDB Atlas. The agent no
 # longer runs here: T3/opencode runs on the host (#494) and is started outside
 # this script. init self-installs the host tools it needs (curl, podman +
@@ -40,7 +40,7 @@ Usage: $(basename "$0") <command>
 
 Commands:
   init       Build images, seed the root .env, set up host tools (curl, podman, python, cron), install the Gmail MCP server, retention cron, sysmon sampler and container watchdog
-  start      Start the whole container stack (health-api, proxy, retention)
+  start      Start the whole container stack (health-api, proxy, wol-relay, retention)
   stop       Stop the container stack
   restart    Recreate containers in place (up --build --force-recreate)
   status     Show all service states
@@ -245,7 +245,7 @@ cmd_init() {
     bash "$SCRIPTS_DIR/build-workspace-mcp.sh" 2>&1 | sed 's/^/  /' \
         || warn "workspace-mcp install failed — re-run ./scripts/build-workspace-mcp.sh (agent Gmail stays unavailable until then)."
 
-    info "Building container images (health-api, retention)..."
+    info "Building container images (health-api, retention, wol-relay)..."
     podman_compose -f "$COMPOSE" build 2>&1 || { error "podman-compose build failed."; exit 1; }
     info "Pruning unused images (prevents GBs of bloat)..."
     podman image prune -f 2>&1 | sed 's/^/  /' || true
@@ -274,7 +274,7 @@ cmd_start() {
     load_root_env
     mkdir -p "$RUN_DIR"
 
-    info "Starting container stack (health-api, proxy, retention)..."
+    info "Starting container stack (health-api, proxy, wol-relay, retention)..."
     # Restarts reuse layers; only `init` prunes. `up --build` rebuilds layers
     # whose COPY/requirements changed.
     # NO_BUILD, with PI_NO_BUILD / HERMES_NO_BUILD still honoured: the old names are

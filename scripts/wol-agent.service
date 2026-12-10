@@ -1,0 +1,17 @@
+[Unit]
+Description=Agento Wake-on-LAN agent (heartbeat + sleep)
+Documentation=https://github.com/vsreddyh/Agento/blob/main/documentation.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# The file carries WOL_RELAY_URL and WOL_TOKEN. Keep it root-owned 0600:
+# the token can suspend this machine.
+EnvironmentFile=/etc/agento/wol-agent.env
+ExecStart=/usr/local/bin/wol-agent.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

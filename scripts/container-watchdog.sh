@@ -10,9 +10,10 @@ set -euo pipefail
 # cannot fix that — something has to notice the record is wrong and
 # recreate the container.
 #
-# `check` (every minute via cron) inspects the two long-running services
-# (health-api, proxy — the one-shot retention job is excluded: Exited 0 is
-# its healthy state) and force-recreates a service whose record is stale:
+# `check` (every minute via cron) inspects the long-running services
+# (health-api, proxy, wol-relay — the one-shot retention job is excluded:
+# Exited 0 is its healthy state) and force-recreates a service whose record
+# is stale:
 #   - Running=true but `podman exec` refuses twice a few seconds apart
 #     (process gone, record says running — the exact #644 signature; a
 #     single refusal can be a transient socket hiccup, so one probe never
@@ -31,9 +32,9 @@ set -euo pipefail
 # path — there is no failing signal to act on, and the exec probe above is
 # its only liveness check.
 #
-# Both services are expected to be always up: stopping one alone for
-# maintenance is recreated within a minute by design — take the whole stack
-# down with `hermes.sh stop` instead.
+# All long-running services are expected to be always up: stopping one alone
+# for maintenance is recreated within a minute by design — take the whole
+# stack down with `hermes.sh stop` instead.
 #
 # Recreate is `podman rm -f <name>` + `podman-compose --env-file .env
 # -f docker/docker-compose.yml up -d <service>` from the repo root (the
@@ -65,7 +66,7 @@ command -v info >/dev/null 2>&1 || info() { echo -e "\033[0;32m[INFO]\033[0m  $*
 
 # Long-running compose services only: retention is one-shot, so an exited
 # retention record is healthy and must never trigger a recreate.
-SERVICES="health-api proxy"
+SERVICES="health-api proxy wol-relay"
 # A non-healthy container is only recreated once its failing streak passes
 # this: "unhealthy" already implies retries exhausted (10 x 10s). Boots need
 # no bar here — "starting" containers are hands-off before the streak is
