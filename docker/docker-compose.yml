@@ -42,7 +42,9 @@ services:
       # endpoints answer 503, which is better than the relay rejecting an
       # empty header as a 401 the app would read as "wrong password".
       WOL_TOKEN: ${WOL_TOKEN:-}
-      WOL_RELAY_URL: http://wol-relay:8000
+      # Defaults to the sibling relay; interpolated so a WOL_RELAY_URL in the
+      # root .env can point health-api at a relay outside this compose project.
+      WOL_RELAY_URL: ${WOL_RELAY_URL:-http://wol-relay:8000}
       # This service is a long-lived Go process whose heap is almost entirely
       # request-scoped, so halving the growth target is expected to cut its
       # resident set at a CPU cost this box is nowhere near paying — expected,

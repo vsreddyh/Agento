@@ -23,11 +23,15 @@ The agent does not run in this stack any more (#494). **T3/opencode runs on the 
 
   Retention ─────────────► one-shot container (cron 03:00 / on start)
 
-  Phone app (anywhere) ──► /api/device/* ──► health-api ──► wol-relay ◄── GET /wol/poll ── ESP32
-  (app password)                              (WOL_TOKEN)      │                      (home LAN, behind CGNAT)
+  Phone app (anywhere) ──► /api/device/* ──► health-api ──► wol-relay
+  (app password)                              (WOL_TOKEN)      │
                                                                ├── GET /wol/agent/poll ── laptop agent (sleep)
                                                                └── POST /wol/heartbeat ── laptop agent (active)
+
+  ESP32 (home LAN, behind CGNAT) ── GET /wol/poll ──► proxy (:8080, /wol/*) ──► wol-relay
 ```
+
+Every `/wol/*` route above is public through the proxy; the published `8090` serves the same routes **bare** (`/poll`, `/agent/poll`, …).
 (Ports are compose defaults: `APP_PORT` / `HEALTH_HOST_PORT` / `WOL_HOST_PORT` remap the host side.)
 
 | Service | Container / Process | Published Port | Purpose |
@@ -174,7 +178,7 @@ All services read the same root `.env`, so a dev checkout just points `MONGODB_U
 - **∃-Mail**: the agent-filed report inbox.
 -->
 - **Task widget**: every setting is per placement — custom title, Tasks shown (Open/Done/All), row style and order, section headers, the header's title and count lines, and three independent row-content switches (due date and time, repeat condition, parallel marker), so a placement can show a repeat condition without the date. The list scrolls, or shows a fixed 4/6/8 rows.
-- **Settings sections**: Connection / Health / Appearance / Widget / Notifications / Behaviour / Storage / About, plus app updates and settings backup.
+- **Settings sections**: Connection / Health / Appearance / Widget / Notifications / Behaviour / Wake up device / Storage / About, plus app updates and settings backup.
 - Chat, Skills, Tools, Teach, Memory, Runs, Approvals, Questions, Connectors and model pickers were removed in 8.0.0 (#493); the agent now runs in T3/opencode.
 
 ## Settings Backup (Survives Upgrade, Reinstall, Reinstall-After-Gap)

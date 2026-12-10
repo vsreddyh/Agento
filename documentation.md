@@ -39,17 +39,21 @@ The stack runs a health/domain API, an nginx proxy, a scheduled retention job an
 
   Retention ─────────────► one-shot container (cron 03:00 / on start)
 
-  Phone app ──► /api/device/* ──► health-api ──► wol-relay ◄── /wol/poll ── ESP32 (home LAN)
+  Phone app ──► /api/device/* ──► health-api ──► wol-relay
              (app password)       (WOL_TOKEN)      │
                                                   ├── /wol/agent/poll ── laptop agent (sleep)
                                                   └── /wol/heartbeat ── laptop agent (active)
+
+  ESP32 (home LAN) ── /wol/poll ──► proxy (:8080, /wol/*) ──► wol-relay
 ```
+
+The `/wol/*` paths above are public through the proxy; against the published `8090` the same routes are bare (`/poll`, `/agent/poll`, …).
 
 - **health-api**: Go service (`cmd/health-api/main.go`, net/http) on container port `:8000` (compose default host publish `:8001`, `HEALTH_HOST_PORT` remaps the host side). Serves sync, tasks, projects and files<!-- #584 TEMP-REMOVE (∃-Mail): , and ∃-Mail reports -->, and writes them to MongoDB.
 - **proxy**: nginx single entrypoint (`:8080` compose default, `APP_PORT` remaps; `docker/proxy/nginx.conf`) — routes `/api/*`, `/health` → health-api and `/wol/*` → wol-relay. The app's one Server URL points here.
 - **retention**: one-shot retention job executing the `retention` Go binary (`cmd/retention/main.go`) via cron or on stack start.
 - **wol-relay**: token-authenticated Wake-on-LAN queue (`cmd/wol-relay/main.go`, stdlib only) on container port `:8000` (compose default host publish `:8090`, `WOL_HOST_PORT` remaps). The internet path is the proxy, not that port: `location /wol/` in `docker/proxy/nginx.conf` strips the prefix and forwards to `wol-relay:8000`, so the public routes are `GET /wol/poll` (the ESP32 long-polls), `POST /wol/wake` (a direct trigger), the laptop agent's `POST /wol/heartbeat` + `GET /wol/agent/poll`, and the one-button page at `/wol/`. Against the published port the same routes are **bare** (`GET /poll`, `POST /wake`, …): the `/wol/` prefix exists only on the proxy, so a client pointed at `APP_PORT` must include it. The host publish on `:8090` stays for LAN/manual use only; on a host behind provider NAT it is not reachable from outside and does not need to be. One pending flag per queue, 90s TTL, at most one accepted command per 2s per queue, `?wait=SECONDS` long-poll up to 25s, no storage and no database — a restart costs one lost command. `WOL_TOKEN` is the only credential; an empty one makes the binary `log.Fatal` at boot, so the container restart-loops (`Exited (1)`) instead of serving an unauthenticated relay. Clients send it as `X-Wol-Token`; `?token=` still works for a manual curl but lands in the proxy/nginx access log, so prefer the header (the page uses the URL fragment + localStorage for the same reason). The container always listens on `:8000` — compose does not pass `WOL_LISTEN` and both healthchecks hardcode `localhost:8000`, so that variable only matters when running the binary directly. On a fresh checkout with the default empty `WOL_TOKEN` the relay restart-loops and the watchdog keeps recreating it while a sibling service is up: set the token (or `hermes.sh stop`) — it never blocks the sync stack.
-- **Device control (app)**: `cmd/health-api/device.go` exposes `GET /api/device` (`{"active":bool,"lastSeen":"…"}`), `POST /api/device/wake` and `POST /api/device/sleep`, authed by the normal app password. health-api forwards them to the relay with `WOL_TOKEN` (compose passes `${WOL_TOKEN}` and `WOL_RELAY_URL=http://wol-relay:8000`), so the app never holds the relay token. The app's Settings → **Wake up device** section reads `/api/device` and shows **Wake up** when inactive or **Sleep** when active. `active` means the laptop agent beat within 60s.
+- **Device control (app)**: `cmd/health-api/device.go` exposes `GET /api/device` (`{"active":bool,"lastSeen":"…"}`), `POST /api/device/wake` and `POST /api/device/sleep`, authed by the normal app password. health-api forwards them to the relay with `WOL_TOKEN` (compose passes `${WOL_TOKEN}` and defaults `WOL_RELAY_URL` to `http://wol-relay:8000`, overridable from `.env`), so the app never holds the relay token. The app's Settings → **Wake up device** section reads `/api/device` and shows **Wake up** when inactive or **Sleep** when active. `active` means the laptop agent beat within 60s.
 
 ### Laptop agent (wake target)
 
@@ -346,7 +350,7 @@ All settings are configured in the single root `.env` file:
 | `PASSWORD` | **Yes** | Single password for the Android app's bearer authentication |
 | `WOL_TOKEN` | For the relay | Relay token (`openssl rand -hex 32`): the ESP32 and the laptop agent send it, and health-api adds it for `/api/device*`. Empty ⇒ the relay restart-loops (`Exited`) and device control answers 503; the rest of the stack is unaffected |
 | `WOL_HOST_PORT` | No | Host-side publish for the relay (default `8090`, LAN/manual only) |
-| `WOL_RELAY_URL` | No | Compose sets `http://wol-relay:8000` for health-api; override only to point it at a relay outside this compose project |
+| `WOL_RELAY_URL` | No | Base URL health-api uses for the relay; compose defaults it to `http://wol-relay:8000` and passes a `.env` value through, so set it to point at a relay outside this compose project |
 
 The relay's own `WOL_LISTEN` is binary-only (compose and both healthchecks are pinned to `:8000`). [`README.md`](README.md) and [`.env.example`](.env.example) carry the same list when you need a copy-paste starting point.
 
