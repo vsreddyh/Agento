@@ -39,15 +39,14 @@ The stack runs a health/domain API, an nginx proxy, a scheduled retention job an
 
   Retention ─────────────► one-shot container (cron 03:00 / on start)
 
-  Phone app ──► /api/device/* ──► health-api ──► wol-relay
-             (app password)       (WOL_TOKEN)      │
-                                                  ├── /wol/agent/poll ── laptop agent (sleep)
-                                                  └── /wol/heartbeat ── laptop agent (active)
-
-  ESP32 (home LAN) ── /wol/poll ──► proxy (:8080, /wol/*) ──► wol-relay
+  Phone app ───► proxy ─► /api/device/* ─► health-api ─► wol-relay
+  (app password)             (WOL_TOKEN)
+  ESP32 (home LAN) ─► proxy ─► /wol/poll ─────────────────► wol-relay
+  Laptop agent (sleep) ─► proxy ─► /wol/agent/poll ───────► wol-relay
+  Laptop agent (active) ► proxy ─► /wol/heartbeat ────────► wol-relay
 ```
 
-The `/wol/*` paths above are public through the proxy; against the published `8090` the same routes are bare (`/poll`, `/agent/poll`, …).
+Every public arrow goes through the proxy (`:8080`, `APP_PORT`); the published `8090` serves the same routes bare (`/poll`, `/agent/poll`, …) and is LAN/manual only.
 
 - **health-api**: Go service (`cmd/health-api/main.go`, net/http) on container port `:8000` (compose default host publish `:8001`, `HEALTH_HOST_PORT` remaps the host side). Serves sync, tasks, projects and files<!-- #584 TEMP-REMOVE (∃-Mail): , and ∃-Mail reports -->, and writes them to MongoDB.
 - **proxy**: nginx single entrypoint (`:8080` compose default, `APP_PORT` remaps; `docker/proxy/nginx.conf`) — routes `/api/*`, `/health` → health-api and `/wol/*` → wol-relay. The app's one Server URL points here.

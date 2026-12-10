@@ -23,15 +23,14 @@ The agent does not run in this stack any more (#494). **T3/opencode runs on the 
 
   Retention ─────────────► one-shot container (cron 03:00 / on start)
 
-  Phone app (anywhere) ──► /api/device/* ──► health-api ──► wol-relay
-  (app password)                              (WOL_TOKEN)      │
-                                                               ├── GET /wol/agent/poll ── laptop agent (sleep)
-                                                               └── POST /wol/heartbeat ── laptop agent (active)
-
-  ESP32 (home LAN, behind CGNAT) ── GET /wol/poll ──► proxy (:8080, /wol/*) ──► wol-relay
+  Phone app (anywhere) ───► proxy ─► /api/device/* ─► health-api ─► wol-relay
+  (app password)                       (WOL_TOKEN)
+  ESP32 (CGNAT) ──────────► proxy ─► /wol/poll ───────────────────► wol-relay
+  Laptop agent (sleep) ───► proxy ─► /wol/agent/poll ─────────────► wol-relay
+  Laptop agent (active) ──► proxy ─► /wol/heartbeat ──────────────► wol-relay
 ```
 
-Every `/wol/*` route above is public through the proxy; the published `8090` serves the same routes **bare** (`/poll`, `/agent/poll`, …).
+Every public arrow goes through the proxy (`:8080`, `APP_PORT`); the published `8090` serves the same routes **bare** (`/poll`, `/agent/poll`, …) and is LAN/manual only.
 (Ports are compose defaults: `APP_PORT` / `HEALTH_HOST_PORT` / `WOL_HOST_PORT` remap the host side.)
 
 | Service | Container / Process | Published Port | Purpose |

@@ -47,11 +47,12 @@ Agento (Android) ──► proxy (:8080 compose default — APP_PORT remaps)
 T3/opencode (host) ──► scripts/mcp-run.sh <server> ──► bin/{task-manager,project-manager,miser-money,cookbook,health-check}
                        └─► scripts/workspace-mcp.sh ──► .workspace-mcp/venv (Gmail: read + labels)
 MongoDB (Atlas)  •  retention (one-shot container)
-Phone app ──► /api/device/* ──► health-api ──► wol-relay
-                 (app password)   (WOL_TOKEN)      │
-                                                  ├── /wol/agent/poll ── laptop agent (sleep)
-                                                  └── /wol/heartbeat ── laptop agent (active)
-ESP32 (home LAN, behind CGNAT) ── /wol/poll ──► proxy (:8080, /wol/*) ──► wol-relay
+Phone app ───► proxy ─► /api/device/* ─► health-api ─► wol-relay
+                 (app password)   (WOL_TOKEN)
+ESP32 (home LAN, behind CGNAT) ─► proxy ─► /wol/poll ───────────► wol-relay
+Laptop agent (sleep) ─► proxy ─► /wol/agent/poll ───────────────► wol-relay
+Laptop agent (active) ► proxy ─► /wol/heartbeat ────────────────► wol-relay
+(the published 8090 is bare /poll, /agent/poll, … — LAN/manual only)
 workspace/portals + workspace/portfolio-resume stay on disk, orphaned (retired story/resumes checkouts, unmanaged)
 ```
 
