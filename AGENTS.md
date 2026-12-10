@@ -47,7 +47,10 @@ Agento (Android) ──► proxy (:8080 compose default — APP_PORT remaps)
 T3/opencode (host) ──► scripts/mcp-run.sh <server> ──► bin/{task-manager,project-manager,miser-money,cookbook,health-check}
                        └─► scripts/workspace-mcp.sh ──► .workspace-mcp/venv (Gmail: read + labels)
 MongoDB (Atlas)  •  retention (one-shot container)
-Phone ──POST /wake──► wol-relay (:8090 compose default — WOL_HOST_PORT remaps) ◄──GET /poll── ESP32 (home LAN, behind CGNAT)
+Phone app ──► /api/device/* ──► health-api ──► wol-relay ◄── /wol/poll ── ESP32 (home LAN, behind CGNAT)
+                 (app password)   (WOL_TOKEN)      │
+                                                  ├── /wol/agent/poll ── laptop agent (sleep)
+                                                  └── /wol/heartbeat ── laptop agent (active)
 workspace/portals + workspace/portfolio-resume stay on disk, orphaned (retired story/resumes checkouts, unmanaged)
 ```
 
@@ -87,10 +90,13 @@ workspace/portals + workspace/portfolio-resume stay on disk, orphaned (retired s
    root `.env`; `podman_compose()` always passes `--env-file "$REPO/.env"`
    (compose otherwise looks for `.env` in the compose file's dir and every
    `${VAR}` silently falls back empty/default). `wol-relay` (port 8090 compose
-   default — `WOL_HOST_PORT` remaps) is the one public-facing service with no
-   Mongo and no state: a token-authenticated (`WOL_TOKEN`) single-slot queue an
-   ESP32 behind CGNAT polls, so a phone anywhere can trigger a Wake-on-LAN
-   packet on the home LAN. `podman build -f docker/wol-relay/Dockerfile .` is
+   default — `WOL_HOST_PORT` remaps) has no Mongo and no state: a
+   token-authenticated (`WOL_TOKEN`) queue an ESP32 behind CGNAT polls, plus a
+   separate agent queue for a laptop's sleep/heartbeat. It is usually reached
+   through the proxy's `/wol/` route rather than its own port, so a host with
+   one public HTTP port still works; the app queues wakes and sleeps through
+   health-api's `/api/device*`, which adds the relay token server-side.
+   `podman build -f docker/wol-relay/Dockerfile .` is
    hermetic — the relay is stdlib-only, so its build stage copies `go.mod` but
    runs no `go mod download`. The Hermes `gateway` service,
    `test/Dockerfile`, `docker/pi/`, `cmd/pi-gateway/` and the tracked

@@ -213,6 +213,73 @@ func TestUnknownPathIs404(t *testing.T) {
 	}
 }
 
+func TestStatusTracksHeartbeat(t *testing.T) {
+	r, c := newTestRelay()
+	h := r.routes()
+	if w := do(h, http.MethodGet, "/status", testToken); !strings.Contains(w.Body.String(), `"active":false`) {
+		t.Fatalf("before heartbeat: got %s, want active=false", w.Body.String())
+	}
+	if w := do(h, http.MethodPost, "/heartbeat", testToken); w.Code != http.StatusOK {
+		t.Fatalf("heartbeat: got %d, want 200", w.Code)
+	}
+	if w := do(h, http.MethodGet, "/status", testToken); !strings.Contains(w.Body.String(), `"active":true`) {
+		t.Fatalf("after heartbeat: got %s, want active=true", w.Body.String())
+	}
+	c.advance(activeWindow + time.Second)
+	if w := do(h, http.MethodGet, "/status", testToken); !strings.Contains(w.Body.String(), `"active":false`) {
+		t.Fatalf("after expiry: got %s, want active=false", w.Body.String())
+	}
+}
+
+func TestSleepQueueIsSeparateFromWake(t *testing.T) {
+	r, _ := newTestRelay()
+	h := r.routes()
+	if w := do(h, http.MethodPost, "/sleep", testToken); w.Code != http.StatusAccepted {
+		t.Fatalf("sleep: got %d, want 202", w.Code)
+	}
+	// The ESP32's queue must not see or consume the sleep.
+	if w := do(h, http.MethodGet, "/poll", testToken); w.Code != http.StatusNoContent {
+		t.Fatalf("esp32 poll: got %d, want 204", w.Code)
+	}
+	// The agent takes it exactly once.
+	w := do(h, http.MethodGet, "/agent/poll", testToken)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"sleep"`) {
+		t.Fatalf("agent poll: got %d %s, want 200 sleep", w.Code, w.Body.String())
+	}
+	if w := do(h, http.MethodGet, "/agent/poll", testToken); w.Code != http.StatusNoContent {
+		t.Fatalf("agent poll twice: got %d, want 204", w.Code)
+	}
+}
+
+func TestWakeQueueIsNotDeliveredToAgent(t *testing.T) {
+	r, _ := newTestRelay()
+	h := r.routes()
+	if w := do(h, http.MethodPost, "/wake", testToken); w.Code != http.StatusAccepted {
+		t.Fatalf("wake: got %d, want 202", w.Code)
+	}
+	if w := do(h, http.MethodGet, "/agent/poll", testToken); w.Code != http.StatusNoContent {
+		t.Fatalf("agent poll: got %d, want 204", w.Code)
+	}
+	if w := do(h, http.MethodGet, "/poll", testToken); w.Code != http.StatusOK {
+		t.Fatalf("esp32 poll: got %d, want 200", w.Code)
+	}
+}
+
+func TestAgentEndpointsRequireToken(t *testing.T) {
+	r, _ := newTestRelay()
+	h := r.routes()
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodPost, "/heartbeat"},
+		{http.MethodGet, "/status"},
+		{http.MethodPost, "/sleep"},
+		{http.MethodGet, "/agent/poll"},
+	} {
+		if w := do(h, tc.method, tc.path, "wrong"); w.Code != http.StatusUnauthorized {
+			t.Fatalf("%s %s: got %d, want 401", tc.method, tc.path, w.Code)
+		}
+	}
+}
+
 func TestRootServesWakePage(t *testing.T) {
 	r, _ := newTestRelay()
 	h := r.routes()

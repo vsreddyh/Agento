@@ -11,6 +11,11 @@
 // any app; the token comes from the URL fragment or localStorage and is sent
 // as a header, never as a query parameter.
 //
+// It also carries the laptop agent's half: POST /heartbeat records that the
+// laptop is awake, GET /status reports whether it is, and POST /sleep plus
+// GET /agent/poll deliver a suspend. The ESP32 and the laptop agent have
+// separate queues, so neither can consume the other's command.
+//
 // Env: WOL_TOKEN (required), WOL_LISTEN (default ":8000").
 package main
 
@@ -37,6 +42,10 @@ const (
 	pollInterval = 250 * time.Millisecond
 	// maxWait caps ?wait=SECONDS so a client cannot pin a handler open.
 	maxWait = 25 * time.Second
+	// activeWindow is how long a laptop heartbeat keeps it "active" for the
+	// app. The agent heartbeats once per poll cycle (<=20s), so this tolerates
+	// one missed beat before the UI flips from "Sleep" to "Wake".
+	activeWindow = 60 * time.Second
 )
 
 // relay is the whole state: one token, one pending flag, one cooldown stamp.
@@ -45,8 +54,11 @@ type relay struct {
 	token string
 
 	mu        sync.Mutex
-	pendingAt time.Time // zero: nothing queued
+	pendingAt time.Time // zero: no wake queued
 	lastWake  time.Time // zero: no wake accepted yet
+	sleepAt   time.Time // zero: no sleep queued
+	lastSleep time.Time // zero: no sleep accepted yet
+	lastSeen  time.Time // zero: the laptop agent has never checked in
 
 	// now is time.Now in production and a stub in tests; the expiry and
 	// cooldown rules are time-based, so they need a clock they can move.
@@ -110,11 +122,58 @@ func (r *relay) queue() bool {
 	return true
 }
 
+// heartbeat records that the laptop agent is awake and reachable. It is the
+// only source of the "active" state the app's Sleep/Wake button keys off.
+func (r *relay) heartbeat() {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.lastSeen = r.now()
+}
+
+// active reports whether the laptop checked in within activeWindow, plus the
+// raw last-seen instant (zero when it never has).
+func (r *relay) active() (bool, time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !r.lastSeen.IsZero() && r.now().Sub(r.lastSeen) <= activeWindow, r.lastSeen
+}
+
+// claimSleep takes the queued sleep if there is a live one, mirroring claim.
+func (r *relay) claimSleep() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.sleepAt.IsZero() || r.now().Sub(r.sleepAt) > pendingTTL {
+		r.sleepAt = time.Time{}
+		return false
+	}
+	r.sleepAt = time.Time{}
+	return true
+}
+
+// queueSleep stores a sleep unless one was accepted moments ago. The cooldown
+// is shared with wake only in spirit: a separate stamp, same 2s window, so a
+// double tap cannot suspend twice or race a wake.
+func (r *relay) queueSleep() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	if !r.lastSleep.IsZero() && now.Sub(r.lastSleep) < wakeCooldown {
+		return false
+	}
+	r.lastSleep = now
+	r.sleepAt = now
+	return true
+}
+
 func (r *relay) routes() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", r.health)
 	mux.HandleFunc("/wake", r.wake)
 	mux.HandleFunc("/poll", r.poll)
+	mux.HandleFunc("/heartbeat", r.heartbeatHandler)
+	mux.HandleFunc("/status", r.status)
+	mux.HandleFunc("/sleep", r.sleep)
+	mux.HandleFunc("/agent/poll", r.agentPoll)
 	// "/" is the wake button (root), and any other unmatched path stays a JSON
 	// 404, so a mistyped client sees the same shape it gets from every other
 	// path instead of Go's text/plain "404 page not found".
@@ -186,13 +245,42 @@ func (r *relay) poll(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
+	r.longPoll(w, req, r.claim, actionWake)
+}
+
+// agentPoll is the laptop agent's queue. It is separate from the ESP32's
+// because the two consumers must never steal each other's command: a wake
+// claimed by the laptop would do nothing, and a sleep claimed by the ESP32
+// would be lost.
+func (r *relay) agentPoll(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	if !r.tokenOK(req) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	r.longPoll(w, req, r.claimSleep, actionSleep)
+}
+
+const (
+	actionWake  = "wake"
+	actionSleep = "sleep"
+)
+
+// longPoll holds the request until claim reports an item, ?wait= expires, or
+// the deadline passes. Shared by the ESP32 and the laptop agent so the two
+// queues cannot drift in their waiting behaviour.
+func (r *relay) longPoll(w http.ResponseWriter, req *http.Request, claim func() bool, action string) {
 	// Long-poll is opt-in; without ?wait= a poll is a single check, which is
 	// what a test or a manual probe wants.
 	deadline := r.now().Add(waitFor(req))
 	for {
-		if r.claim() {
-			log.Printf("wake delivered to %s", req.RemoteAddr)
-			writeJSON(w, http.StatusOK, map[string]string{"action": "wake"})
+		if claim() {
+			log.Printf("%s delivered to %s", action, req.RemoteAddr)
+			writeJSON(w, http.StatusOK, map[string]string{"action": action})
 			return
 		}
 		left := deadline.Sub(r.now())
@@ -205,6 +293,62 @@ func (r *relay) poll(w http.ResponseWriter, req *http.Request) {
 		}
 		time.Sleep(left)
 	}
+}
+
+// heartbeatHandler records an agent beat. It is deliberately not a long-poll:
+// the agent calls it right after each poll returns, so one request per cycle
+// keeps the status fresh without a second loop.
+func (r *relay) heartbeatHandler(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	if !r.tokenOK(req) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	r.heartbeat()
+	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
+}
+
+// status is what the app reads to choose between "Wake up" and "Sleep".
+func (r *relay) status(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodGet && req.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	if !r.tokenOK(req) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	active, seen := r.active()
+	out := map[string]any{"active": active}
+	if !seen.IsZero() {
+		out["lastSeen"] = seen.UTC().Format(time.RFC3339)
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// sleep queues a suspend for the laptop agent, the counterpart of wake.
+func (r *relay) sleep(w http.ResponseWriter, req *http.Request) {
+	if req.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method_not_allowed"})
+		return
+	}
+	if !r.tokenOK(req) {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if !r.queueSleep() {
+		log.Printf("sleep rate limited from %s", req.RemoteAddr)
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "rate_limited"})
+		return
+	}
+	log.Printf("sleep queued from %s", req.RemoteAddr)
+	writeJSON(w, http.StatusAccepted, map[string]bool{"queued": true})
 }
 
 // waitFor reads ?wait=SECONDS, clamped to [0, maxWait]. A missing, negative or

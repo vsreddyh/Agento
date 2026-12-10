@@ -37,6 +37,12 @@ services:
       MONGODB_URI: ${MONGODB_URI:-}
       MONGODB_DB: ${MONGODB_DB:-hermes}
       PASSWORD: ${PASSWORD:-}
+      # Device control (/api/device*) forwards to the wol-relay with this
+      # token, so the app never holds a second credential. Empty means the
+      # endpoints answer 503, which is better than the relay rejecting an
+      # empty header as a 401 the app would read as "wrong password".
+      WOL_TOKEN: ${WOL_TOKEN:-}
+      WOL_RELAY_URL: http://wol-relay:8000
       # This service is a long-lived Go process whose heap is almost entirely
       # request-scoped, so halving the growth target is expected to cut its
       # resident set at a CPU cost this box is nowhere near paying — expected,

@@ -23,9 +23,10 @@ The agent does not run in this stack any more (#494). **T3/opencode runs on the 
 
   Retention ─────────────► one-shot container (cron 03:00 / on start)
 
-  Phone (anywhere) ──► POST /wake ──► wol-relay (:8090) ◄── GET /poll ── ESP32
-                                    (one pending flag)                (home LAN)
-                                       └─ ESP32 sends the Wake-on-LAN magic packet locally
+  Phone app (anywhere) ──► /api/device/* ──► health-api ──► wol-relay ◄── GET /wol/poll ── ESP32
+  (app password)                              (WOL_TOKEN)      │                      (home LAN, behind CGNAT)
+                                                               ├── GET /wol/agent/poll ── laptop agent (sleep)
+                                                               └── POST /wol/heartbeat ── laptop agent (active)
 ```
 (Ports are compose defaults: `APP_PORT` / `HEALTH_HOST_PORT` remap the host side.)
 
@@ -34,7 +35,7 @@ The agent does not run in this stack any more (#494). **T3/opencode runs on the 
 | `health-api` | `health-api` container | `8001` (`HEALTH_HOST_PORT` remaps) | Tasks, projects, files<!-- #584 TEMP-REMOVE (∃-Mail): , ∃-Mail reports -->, Health Connect sync for the app; persists to MongoDB |
 | `proxy` | `proxy` container (nginx) | `8080` (`APP_PORT` remaps) | Single app URL: routes `/api/*` and `/health` → health-api |
 | `retention` | `retention` container (one-shot) | — | Data retention policy runner (`cmd/retention`, its own `docker/retention/Dockerfile` image) |
-| `wol-relay` | `wol-relay` container | `8090` (`WOL_HOST_PORT` remaps) | Token-authenticated Wake-on-LAN queue (`cmd/wol-relay`, its own `docker/wol-relay/Dockerfile` image): an ESP32 behind CGNAT polls `/poll`, a phone POSTs `/wake`, the ESP32 sends the magic packet locally. No database |
+| `wol-relay` | `wol-relay` container | `8090` (`WOL_HOST_PORT` remaps) | Token-authenticated Wake-on-LAN queue (`cmd/wol-relay`, its own `docker/wol-relay/Dockerfile` image). Reachable through the proxy at `/wol/*` (the usual path when the host has only one public HTTP port) or directly on `8090`: an ESP32 behind CGNAT polls `/wol/poll`, the app queues via `/api/device/*`, and a laptop agent heartbeats and takes `/wol/agent/poll`. No database |
 
 ---
 
@@ -97,7 +98,7 @@ and unmanaged.)
 (Ports are compose defaults: `APP_PORT` / `HEALTH_HOST_PORT` remap the host side.)
 - Port `${APP_PORT:-8080}/tcp` (App proxy — single URL) — Inbound HTTP access for the Android app (sync, single-password auth). The phone must reach the VPS: public IP + firewall rule; put a TLS reverse proxy in front if exposed publicly. App Settings: Server URL `http://<host>:${APP_PORT:-8080}`, Password = `PASSWORD`.
 - Port `${HEALTH_HOST_PORT:-8001}/tcp` (Health API) — direct access for debugging (same reachability note as the proxy).
-- Port `${WOL_HOST_PORT:-8090}/tcp` (Wake-on-LAN relay) — **must be reachable from the internet**, because the ESP32 polls it from a home LAN behind CGNAT: `ufw allow 8090/tcp`. Token-authenticated (`WOL_TOKEN`), so it is the one port that is meant to be public; there is no TLS in front of it and the token rides in a header.
+- Port `${WOL_HOST_PORT:-8090}/tcp` (Wake-on-LAN relay) — the relay does **not** need its own public port: the proxy publishes it at `http://<host>:${APP_PORT:-8080}/wol/`, which is the path the ESP32 (behind CGNAT) polls and the app's device control uses. Publish `8090` separately only for a LAN/manual setup. The relay is token-authenticated (`WOL_TOKEN`); the ESP32 and the laptop agent send that token, and health-api adds it for `/api/device*`, so the phone never holds it.
 - Outbound HTTPS (`443/tcp`) for OpenCode Go (`opencode.ai`), MongoDB Atlas and GitHub.
 
 ---

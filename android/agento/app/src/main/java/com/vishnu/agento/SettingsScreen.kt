@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.PowerSettingsNew
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
@@ -87,6 +88,7 @@ internal enum class SettingSection(val title: String) {
     Widget("Widget"),
     Notifications("Notifications"),
     Behaviour("Behaviour"),
+    Wake("Wake up device"),
     Storage("Backup"),
     About("About"),
 }
@@ -635,6 +637,9 @@ internal fun SettingsScreen(
                     SettingSection.Behaviour -> {
                         BehaviourSection(refreshTick = settingsRefresh)
                     }
+                    SettingSection.Wake -> {
+                        WakeSection()
+                    }
                     SettingSection.Storage -> {
                         SettingsBackupSection(
                             scope = viewModel.viewModelScope,
@@ -677,6 +682,7 @@ internal fun SettingsHub(
             HubRow(SettingSection.Widget, widgetStatus),
             HubRow(SettingSection.Notifications, notificationsStatus),
             HubRow(SettingSection.Behaviour, behaviourStatus),
+            HubRow(SettingSection.Wake, "Wake or sleep the laptop"),
             HubRow(SettingSection.Storage, "Export & import"),
             HubRow(SettingSection.About, appVersion),
         )
@@ -717,6 +723,7 @@ internal fun SettingSection.hubIcon() = when (this) {
     SettingSection.Widget -> Icons.Filled.Dashboard
     SettingSection.Notifications -> Icons.Filled.Notifications
     SettingSection.Behaviour -> Icons.Filled.Tune
+    SettingSection.Wake -> Icons.Filled.PowerSettingsNew
     SettingSection.Storage -> Icons.Filled.Backup
     SettingSection.About -> Icons.Filled.Info
 }

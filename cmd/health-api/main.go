@@ -187,6 +187,7 @@ func newServer() *http.Server {
 	registerProjects(mux)
 	// #584 TEMP-REMOVE (∃-Mail): registerReports(mux)
 	registerMoney(mux)
+	registerDevice(mux)
 	startProjectSnoozeTicker()
 	// Rate limiting wraps everything, and lives here because this is the only place
 	// that knows the whole handler set (#176). The API is network-reachable and

@@ -39,14 +39,33 @@ The stack runs a health/domain API, an nginx proxy, a scheduled retention job an
 
   Retention ─────────────► one-shot container (cron 03:00 / on start)
 
-  Phone (anywhere) ──► POST /wol/wake ──► proxy ──► wol-relay ◄── GET /wol/poll ── ESP32
-                                                  (one pending flag)            (home LAN)
+  Phone app ──► /api/device/* ──► health-api ──► wol-relay ◄── /wol/poll ── ESP32 (home LAN)
+             (app password)       (WOL_TOKEN)      │
+                                                  ├── /wol/agent/poll ── laptop agent (sleep)
+                                                  └── /wol/heartbeat ── laptop agent (active)
 ```
 
 - **health-api**: Go service (`cmd/health-api/main.go`, net/http) on container port `:8000` (compose default host publish `:8001`, `HEALTH_HOST_PORT` remaps the host side). Serves sync, tasks, projects and files<!-- #584 TEMP-REMOVE (∃-Mail): , and ∃-Mail reports -->, and writes them to MongoDB.
 - **proxy**: nginx single entrypoint (`:8080` compose default, `APP_PORT` remaps; `docker/proxy/nginx.conf`) — routes `/api/*`, `/health` → health-api and `/wol/*` → wol-relay. The app's one Server URL points here.
 - **retention**: one-shot retention job executing the `retention` Go binary (`cmd/retention/main.go`) via cron or on stack start.
-- **wol-relay**: token-authenticated Wake-on-LAN queue (`cmd/wol-relay/main.go`, stdlib only) on container port `:8000` (compose default host publish `:8090`, `WOL_HOST_PORT` remaps). It is published to the internet **through the proxy**, not on its own port: `location /wol/` in `docker/proxy/nginx.conf` strips the prefix and forwards to `wol-relay:8000`, so the public routes are `GET /wol/poll` (the ESP32 long-polls), `POST /wol/wake` (the phone triggers) and the one-button page at `/wol/`. The host publish on `:8090` stays for LAN/manual use only; on a host behind provider NAT it is not reachable from outside and does not need to be. An ESP32 on a home LAN behind CGNAT polls `GET /poll`; a phone anywhere sends `POST /wake`, both with `X-Wol-Token` (or `?token=` for a manual curl). One pending flag, 90s TTL, at most one accepted wake per 2s, `?wait=SECONDS` long-poll up to 25s, no storage and no database — a restart costs one lost wake. `WOL_TOKEN` is the only credential; an empty one stops the binary at boot. The page reads the token from the URL fragment (`/wol/#TOKEN`) or localStorage and sends it as a header, so it never appears in access logs.
+- **wol-relay**: token-authenticated Wake-on-LAN queue (`cmd/wol-relay/main.go`, stdlib only) on container port `:8000` (compose default host publish `:8090`, `WOL_HOST_PORT` remaps). It is published to the internet **through the proxy**, not on its own port: `location /wol/` in `docker/proxy/nginx.conf` strips the prefix and forwards to `wol-relay:8000`, so the public routes are `GET /wol/poll` (the ESP32 long-polls), `POST /wol/wake` (a direct trigger), the laptop agent's `POST /wol/heartbeat` + `GET /wol/agent/poll`, and the one-button page at `/wol/`. The host publish on `:8090` stays for LAN/manual use only; on a host behind provider NAT it is not reachable from outside and does not need to be. An ESP32 on a home LAN behind CGNAT polls `GET /poll`; a phone anywhere sends `POST /wake`, both with `X-Wol-Token` (or `?token=` for a manual curl). One pending flag per queue, 90s TTL, at most one accepted command per 2s per queue, `?wait=SECONDS` long-poll up to 25s, no storage and no database — a restart costs one lost command. `WOL_TOKEN` is the only credentials; an empty one stops the binary at boot. The page reads the token from the URL fragment (`/wol/#TOKEN`) or localStorage and sends it as a header, so it never appears in access logs.
+- **Device control (app)**: `cmd/health-api/device.go` exposes `GET /api/device` (`{"active":bool,"lastSeen":"…"}`), `POST /api/device/wake` and `POST /api/device/sleep`, authed by the normal app password. health-api forwards them to the relay with `WOL_TOKEN` (compose passes `${WOL_TOKEN}` and `WOL_RELAY_URL=http://wol-relay:8000`), so the app never holds the relay token. The app's Settings → **Wake up device** section reads `/api/device` and shows **Wake up** when inactive or **Sleep** when active. `active` means the laptop agent beat within 60s.
+
+### Laptop agent (wake target)
+
+The wake target runs [`scripts/wol-agent.sh`](scripts/wol-agent.sh): it heartbeats every poll cycle and long-polls `/wol/agent/poll`, running `systemctl suspend` when a sleep is queued. Install it on the laptop:
+
+```bash
+sudo install -m 0755 scripts/wol-agent.sh /usr/local/bin/wol-agent.sh
+sudo install -m 0644 scripts/wol-agent.service /etc/systemd/system/wol-agent.service
+sudo install -d -m 0755 /etc/agento
+sudo sh -c 'printf "WOL_RELAY_URL=%s\nWOL_TOKEN=%s\n" \
+  "http://<host>:<APP_PORT>/wol" "<WOL_TOKEN>" > /etc/agento/wol-agent.env'
+sudo chmod 0600 /etc/agento/wol-agent.env
+sudo systemctl daemon-reload && sudo systemctl enable --now wol-agent.service
+```
+
+The action is **suspend, not power-off**, on purpose: this laptop's Ethernet is a USB adapter, and a full shutdown cuts its power, so nothing can receive the magic packet. Suspend keeps the NIC armed (see `wol-ethernet-only` rules on the target).
 - **Development Isolation**: all database operations go to the Atlas `MONGODB_URI` — point dev checkouts at a separate database to keep prod data untouched (see [Development Mode Isolation](#development-mode-isolation) for which of an exported variable or `.env` wins, per entry point).
 
 ---
