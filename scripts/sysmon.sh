@@ -166,8 +166,8 @@ try:
     if crows:
         # bad = samples needing attention, not samples the watchdog would
         # act on: "unhealthy" (or a stopped container) wants a look, and so
-        # does "none"/"missing" (no health data — rare, both services define
-        # healthchecks). The watchdog deliberately leaves running/none alone
+        # does "none"/"missing" (no health data — rare, all long-running
+        # services define healthchecks). The watchdog deliberately leaves running/none alone
         # (no failing signal; the exec probe is its only check there).
         lines += ["", "containers (last sample + non-healthy samples today):"]
         with open(cfile) as fh:

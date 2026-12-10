@@ -344,6 +344,11 @@ All settings are configured in the single root `.env` file:
 | `MONGODB_URI` | **Yes** | Remote MongoDB connection string |
 | `MONGODB_DB` | No | Target MongoDB database name (default: `hermes`) |
 | `PASSWORD` | **Yes** | Single password for the Android app's bearer authentication |
+| `WOL_TOKEN` | For the relay | Relay token (`openssl rand -hex 32`): the ESP32 and the laptop agent send it, and health-api adds it for `/api/device*`. Empty ⇒ the relay restart-loops (`Exited`) and device control answers 503; the rest of the stack is unaffected |
+| `WOL_HOST_PORT` | No | Host-side publish for the relay (default `8090`, LAN/manual only) |
+| `WOL_RELAY_URL` | No | Compose sets `http://wol-relay:8000` for health-api; override only to point it at a relay outside this compose project |
+
+The relay's own `WOL_LISTEN` is binary-only (compose and both healthchecks are pinned to `:8000`). [`README.md`](README.md) and [`.env.example`](.env.example) carry the same list when you need a copy-paste starting point.
 
 Every `PI_*` variable and `VPS_SSH_DIR` was removed with the agent container in #494.
 

@@ -6,14 +6,15 @@
 # can never consume the ESP32's wake flag (or vice versa).
 #
 # Config (environment, normally /etc/agento/wol-agent.env):
-#   WOL_RELAY_URL  base of the relay, e.g. http://host:4493/wol
+#   WOL_RELAY_URL  base of the relay, e.g. http://host:8080/wol
+#                  (8080 is the compose default APP_PORT; remap it if needed)
 #   WOL_TOKEN      the relay token (same one the ESP32 uses)
 #   WOL_SLEEP_CMD  optional, default: systemctl suspend
 #
 # Install: see documentation.md → "Laptop agent (wake target)".
 set -euo pipefail
 
-: "${WOL_RELAY_URL:?set WOL_RELAY_URL, e.g. http://host:4493/wol}"
+: "${WOL_RELAY_URL:?set WOL_RELAY_URL, e.g. http://host:8080/wol}"
 : "${WOL_TOKEN:?set WOL_TOKEN}"
 SLEEP_CMD=${WOL_SLEEP_CMD:-systemctl suspend}
 URL=${WOL_RELAY_URL%/}
