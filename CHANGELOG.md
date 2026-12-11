@@ -8,6 +8,18 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [11.2.0]
+- **Settings → Wake up device: wake or sleep the laptop from the phone
+  (#678).** One button that follows the laptop's reported state: **Wake up**
+  queues a wake for the ESP32 on the home LAN when the laptop is inactive,
+  and **Sleep** suspends an active laptop so it can be woken later. The
+  state comes from the laptop agent's heartbeat through the relay, and the
+  commands go through the server you already configured, so there is
+  nothing new to set up. Sleep keeps the USB Ethernet adapter powered so
+  the magic packet still reaches it (a full power-off usually cannot);
+  after a command the screen waits for the state to actually flip instead
+  of trusting a stale answer.
+
 ## [11.1.0]
 - **Health sync heals its own gaps, and warns you when the watch stalls
   (#672).** Every routine sync — after the one-time 30-day backfill — now
