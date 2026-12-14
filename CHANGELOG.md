@@ -13,8 +13,8 @@ see GitHub Releases for older notes.
   the laptop suspends.** The section now re-reads the laptop's state every
   15 seconds while it is on screen (and drops the last answer if a read
   fails, showing Retry instead of a stale state), so a laptop that suspends
-  while the screen is open flips the button to "Wake up" within about a
-  minute instead of offering "Sleep" indefinitely.
+  while the screen is open flips the button to "Wake up" 60–75 seconds after
+  its last heartbeat instead of offering "Sleep" indefinitely.
 
 ## [11.2.0]
 - **Settings → Wake up device: wake or sleep the laptop from the phone

@@ -36,36 +36,53 @@ internal fun WakeSection() {
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<DeviceStatus?>(null) }
-    var error by remember { mutableStateOf("") }
+    // Read and command failures are separate slots: a periodic read must not
+    // wipe a failed Sleep/Wake message, nor a command clear a read error.
+    var readError by remember { mutableStateOf("") }
+    var commandError by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
 
     suspend fun refresh() {
-        if (status == null) loading = true
-        DeviceApi(context).status().fold(
-            onSuccess = {
-                status = it
-                error = ""
-            },
-            onFailure = {
-                // A failed read is not a state: drop the last answer rather
-                // than keep showing "Sleep" for a laptop that may since
-                // have suspended, or a relay that is now unreachable.
-                status = null
-                error = it.message ?: "Could not read the device state"
-            },
-        )
-        loading = false
+        // One read at a time: the periodic loop, Retry, and the post-command
+        // refresh must not race, or a slow stale answer overwrites a fresh one.
+        if (refreshing) return
+        refreshing = true
+        try {
+            if (status == null) loading = true
+            DeviceApi(context).status().fold(
+                onSuccess = {
+                    status = it
+                    readError = ""
+                },
+                onFailure = {
+                    readError = it.message ?: "Could not read the device state"
+                    // A failed read is not a state: drop the last answer rather
+                    // than keep showing "Sleep" for a laptop that may since
+                    // have suspended, or a relay that is now unreachable. Never
+                    // while a command is in flight: blanking status then would
+                    // unmount the Working button mid-command and offer Retry
+                    // alongside the still-running wait.
+                    if (!busy) status = null
+                },
+            )
+        } finally {
+            refreshing = false
+            loading = false
+        }
     }
 
     // Re-read while the section is on screen: the laptop can suspend (lid,
     // idle, another client) while this screen stays composed, and a status
     // fetched once on entry would keep offering "Sleep" for a machine that
-    // is already asleep. 15s sits well inside the relay's 60s active
-    // window, so the button flips to "Wake up" about a minute after suspend.
+    // is already asleep. The relay forgets a heartbeat after 60s and this
+    // loop reads every 15s, so the button flips to "Wake up" 60-75s after
+    // the last heartbeat. Suspended ticks while busy: the command path
+    // already polls every 5s in waitForState.
     LaunchedEffect(Unit) {
         while (true) {
-            refresh()
+            if (!busy) refresh()
             delay(15_000)
         }
     }
@@ -88,7 +105,8 @@ internal fun WakeSection() {
         subtitle = "Queues a wake for the ESP32 on the home LAN, or suspends the laptop so it " +
             "can be woken later. The laptop must have its wired adapter plugged in.",
     ) {
-        if (error.isNotEmpty()) ErrorCard(raw = error)
+        val shownError = commandError.ifEmpty { readError }
+        if (shownError.isNotEmpty()) ErrorCard(raw = shownError)
 
         val current = status
         if (current == null) {
@@ -113,6 +131,7 @@ internal fun WakeSection() {
                     if (busy) return@MiuixButton
                     busy = true
                     note = ""
+                    commandError = ""
                     val sleeping = current.active
                     scope.launch {
                         val result = if (sleeping) {
@@ -124,9 +143,9 @@ internal fun WakeSection() {
                             onSuccess = {
                                 note = (if (sleeping) "Sleep queued; " else "Wake queued; ") +
                                     "waiting for the laptop (up to ~90s)…"
-                                error = ""
+                                commandError = ""
                             },
-                            onFailure = { error = it.message ?: "Command failed" },
+                            onFailure = { commandError = it.message ?: "Command failed" },
                         )
                         if (result.isSuccess) {
                             val changed = waitForState(expected = !sleeping)
