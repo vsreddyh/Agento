@@ -41,18 +41,34 @@ internal fun WakeSection() {
     var note by remember { mutableStateOf("") }
 
     suspend fun refresh() {
-        loading = true
+        if (status == null) loading = true
         DeviceApi(context).status().fold(
             onSuccess = {
                 status = it
                 error = ""
             },
-            onFailure = { error = it.message ?: "Could not read the device state" },
+            onFailure = {
+                // A failed read is not a state: drop the last answer rather
+                // than keep showing "Sleep" for a laptop that may since
+                // have suspended, or a relay that is now unreachable.
+                status = null
+                error = it.message ?: "Could not read the device state"
+            },
         )
         loading = false
     }
 
-    LaunchedEffect(Unit) { refresh() }
+    // Re-read while the section is on screen: the laptop can suspend (lid,
+    // idle, another client) while this screen stays composed, and a status
+    // fetched once on entry would keep offering "Sleep" for a machine that
+    // is already asleep. 15s sits well inside the relay's 60s active
+    // window, so the button flips to "Wake up" about a minute after suspend.
+    LaunchedEffect(Unit) {
+        while (true) {
+            refresh()
+            delay(15_000)
+        }
+    }
 
     // The relay calls the laptop active while a heartbeat arrived within 60s,
     // and the agent beats once per ~20s poll cycle. A command therefore shows
