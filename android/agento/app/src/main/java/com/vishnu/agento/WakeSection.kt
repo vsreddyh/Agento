@@ -43,6 +43,11 @@ internal fun WakeSection() {
     var readError by remember { mutableStateOf("") }
     var commandError by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    // The active value `note` describes (set when a command finishes). A
+    // later periodic read that observes the opposite state clears the note
+    // instead of leaving "Device is awake." under a "Wake up" button after
+    // the laptop suspends on its own. Null while a command is still queued.
+    var noteActive by remember { mutableStateOf<Boolean?>(null) }
 
     suspend fun refresh() {
         // One read at a time: the periodic loop, Retry, and the post-command
@@ -50,11 +55,20 @@ internal fun WakeSection() {
         if (refreshing) return
         refreshing = true
         try {
-            if (status == null) loading = true
+            val wasNull = status == null
+            if (wasNull) loading = true
             DeviceApi(context).status().fold(
                 onSuccess = {
                     status = it
                     readError = ""
+                    // Recovering from the Retry screen: the discarded state
+                    // took its command error with it, so do not resurrect a
+                    // stale failed-command message over the fresh button.
+                    if (wasNull) commandError = ""
+                    if (noteActive != null && it.active != noteActive) {
+                        note = ""
+                        noteActive = null
+                    }
                 },
                 onFailure = {
                     readError = it.message ?: "Could not read the device state"
@@ -105,10 +119,11 @@ internal fun WakeSection() {
         subtitle = "Queues a wake for the ESP32 on the home LAN, or suspends the laptop so it " +
             "can be woken later. The laptop must have its wired adapter plugged in.",
     ) {
-        val shownError = commandError.ifEmpty { readError }
-        if (shownError.isNotEmpty()) ErrorCard(raw = shownError)
-
         val current = status
+        // On the Retry screen the read failure is what emptied the screen,
+        // so it wins over any older failed-command message.
+        val shownError = if (current == null) readError else commandError.ifEmpty { readError }
+        if (shownError.isNotEmpty()) ErrorCard(raw = shownError)
         if (current == null) {
             if (loading) {
                 HintLine("Checking the device…")
@@ -131,6 +146,7 @@ internal fun WakeSection() {
                     if (busy) return@MiuixButton
                     busy = true
                     note = ""
+                    noteActive = null
                     commandError = ""
                     val sleeping = current.active
                     scope.launch {
@@ -152,9 +168,13 @@ internal fun WakeSection() {
                             if (changed != null) {
                                 status = changed
                                 note = if (changed.active) "Device is awake." else "Device is asleep."
+                                noteActive = changed.active
                             } else {
                                 note = "No change yet. The laptop reports within about a " +
                                     "minute and a half; retry if it stays the same."
+                                // Describes the still-unchanged state: a later
+                                // read that sees the flip clears the note.
+                                noteActive = sleeping
                                 refresh()
                             }
                         }
