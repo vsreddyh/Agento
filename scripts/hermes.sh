@@ -304,6 +304,7 @@ cmd_start() {
 
 cmd_stop() {
     podman_compose -f "$COMPOSE" down 2>&1 || warn "podman-compose down failed."
+    rm -f "$RUN_DIR/container-watchdog.heal-pending"
 
     # Best-effort: some previous setups still have a hermes-gateway systemd unit.
     if systemctl --user is-active hermes-gateway &>/dev/null 2>&1; then
@@ -355,6 +356,7 @@ cmd_clean() {
     fi
 
     podman_compose -f "$COMPOSE" down -v 2>&1 || true
+    rm -f "$RUN_DIR/container-watchdog.heal-pending"
     info "Containers and volumes removed."
 
     remove_retention_cron

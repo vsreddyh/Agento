@@ -60,6 +60,13 @@ COMPOSE="$REPO/docker/docker-compose.yml"
 RUN_DIR="${RUN_DIR:-$REPO/run}"
 # Overridable for tests (a fake podman + temp log keep the live log clean).
 LOG_FILE="${LOG_FILE:-$RUN_DIR/container-watchdog.log}"
+# Set when the watchdog itself removed the pod for a heal. If the following
+# `up -d` fails, every service is gone and the stack reads as "intentionally
+# down" (the watchdog stands down when no sibling is live) — that is how a
+# single failed heal turns into a permanent outage. The marker keeps `check`
+# retrying the whole-project `up -d` until it succeeds; `hermes.sh stop`/`clean`
+# clear it because that is a deliberate hold.
+HEAL_FILE="$RUN_DIR/container-watchdog.heal-pending"
 
 # shellcheck source=scripts/lib/common.sh
 . "$REPO/scripts/lib/common.sh"
@@ -109,6 +116,21 @@ log() {
 # no-op while the old record still exists (that false success once logged
 # "recreated" forever on a record that never changed), so the exit code is
 # not proof on its own.
+#
+# pod_all_ours <pod> — every container in the pod is verifiably this
+# checkout's. `podman pod rm -f` removes the whole pod, and the compose
+# project name defaults to the dir basename, so every checkout on the host
+# shares `pod_docker`: the one verified container that led us here is not
+# enough. Any unverifiable member means hands off.
+pod_all_ours() {
+    local pod="$1" member
+    while IFS= read -r member; do
+        [[ -z "$member" ]] && continue
+        container_is_ours "$member" || return 1
+    done < <(podman_or_sudo ps -a --filter "pod=${pod}" --format '{{.Names}}' 2>/dev/null || true)
+    return 0
+}
+
 recreate() {
     local svc="$1" name="$2" reason="$3" detail pod old_id new_id new_name rm_out
     if [[ -n "$name" ]]; then
@@ -129,6 +151,12 @@ recreate() {
         old_id="$(inspect_field "$name" '{{.Id}}' 2>/dev/null || true)"
         if [[ -n "$pod" ]]; then
             log "$svc ($name): in pod $pod, where per-container rm is refused — recreating the whole pod"
+            if ! pod_all_ours "$pod"; then
+                log "$svc ($name): pod $pod holds containers that are not verifiably this checkout's — leaving the pod alone"
+                return 0
+            fi
+            mkdir -p "$RUN_DIR"
+            printf '%s\n' "$svc" >"$HEAL_FILE"
             if ! podman_or_sudo pod rm -f "$pod" >>"$LOG_FILE" 2>&1; then
                 log "$svc: RECREATE FAILED — pod rm $pod failed — manual 'hermes.sh restart' needed"
                 return 1
@@ -161,6 +189,7 @@ recreate() {
             fi
         fi
         if [[ -n "$new_id" && "$new_id" != "$old_id" ]]; then
+            rm -f "$HEAL_FILE"
             log "$svc: recreated"
         else
             log "$svc: RECREATE FAILED — record unchanged (up -d left the old container) — manual 'hermes.sh restart' needed"
@@ -168,12 +197,19 @@ recreate() {
         fi
     else
         log "$svc: $reason — recreating"
-        if podman_compose -f "$COMPOSE" up -d "$svc" >>"$LOG_FILE" 2>&1; then
-            log "$svc: recreated"
-        else
+        if ! podman_compose -f "$COMPOSE" up -d "$svc" >>"$LOG_FILE" 2>&1; then
             log "$svc: RECREATE FAILED — manual 'hermes.sh restart' needed"
             return 1
         fi
+        # `up -d` exiting 0 is not proof: it can be a no-op. With no old
+        # record/id to compare, a running container that passes ownership
+        # verification is the proof.
+        new_name="$(compose_container_for "$svc")"
+        if [[ -z "$new_name" ]] || [[ "$(inspect_field "$new_name" '{{.State.Running}}')" != "true" ]]; then
+            log "$svc: RECREATE FAILED — no running verified container after up -d — manual 'hermes.sh restart' needed"
+            return 1
+        fi
+        log "$svc: recreated"
     fi
 }
 
@@ -361,6 +397,22 @@ check() {
         for svc in $SERVICES; do
             check_service "$svc" || rc=1
         done
+        # A heal that removed the pod and then failed to bring it back: no
+        # sibling is live, so the per-service pass above stood down. Retry the
+        # whole project here until it succeeds (or the operator stops the
+        # stack, which clears the marker).
+        if [[ -f "$HEAL_FILE" ]]; then
+            if any_live; then
+                rm -f "$HEAL_FILE"
+            elif podman_compose -f "$COMPOSE" up -d >>"$LOG_FILE" 2>&1; then
+                rm -f "$HEAL_FILE"
+                rc=0
+                log "pending heal: project up -d succeeded — stack restored"
+            else
+                rc=1
+                log "pending heal: project up -d FAILED — will retry next minute"
+            fi
+        fi
         prev="$(cat "$STATE_FILE" 2>/dev/null || true)"
         if any_live; then
             cur=up
