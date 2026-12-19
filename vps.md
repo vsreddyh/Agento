@@ -86,8 +86,11 @@ Measured (`podman system df` + image sizes), not guessed:
 - 10 GB is the comfortable floor (stack + logs + a snapshot).
 - 20 GB leaves room for years of logs and image layers.
 - **Always run `podman image prune -f` after every build** — dangling images pile
-  up fast. `scripts/hermes.sh start` and `init` already prune; `restart`
-  rebuilds without pruning, so prune manually after repeated restarts.
+  up fast. `scripts/hermes.sh start` prunes; with the stack unit installed
+  `start`/`restart` build in root's podman store, so prune there with
+  `sudo podman image prune -f` (`init` builds and prunes in the caller's
+  rootless store, not root's). `restart` rebuilds without pruning either way,
+  so prune manually after repeated restarts.
 - Enable container log rotation (`max-size`) so the services do not quietly eat disk.
 
 ## Network

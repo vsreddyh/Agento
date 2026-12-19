@@ -122,7 +122,7 @@ cp .env.example .env && nano .env
 
 # 4. Inspect container health and logs
 ./scripts/hermes.sh status
-podman-compose --env-file .env -f docker/docker-compose.yml logs -f health-api  # from the repo root; prefix `sudo` when the stack unit is installed (root's store)
+podman-compose --env-file .env -f docker/docker-compose.yml logs -f health-api  # from the repo root; prefix `sudo` only once the stack is unit-owned (plain start/restart with the unit installed — hermes.sh status prints the right command)
 
 # 5. Stop the stack
 ./scripts/hermes.sh stop

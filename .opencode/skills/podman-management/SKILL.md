@@ -28,17 +28,29 @@ Services: `health-api` (8001) · `proxy` (8080, app URL) · `retention`
 
 ```bash
 scripts/hermes.sh status
-podman-compose --env-file .env -f docker/docker-compose.yml logs --tail 50 health-api  # prefix sudo when the stack unit is installed (root's store)
+podman-compose --env-file .env -f docker/docker-compose.yml logs --tail 50 health-api  # sudo only for a unit-owned stack (migrated into the unit); un-migrated/rootless uses plain podman-compose (see below)
 scripts/retention.sh --dry-run  # safe; real run deletes data
 ```
 
-When the stack unit is installed (`/etc/systemd/system/podman-compose@.service`,
-written by `hermes.sh init`), it runs as root and owns the stack in root's
-podman store, so logs and raw `ps`/`podman-compose` reads need `sudo` (a plain
-`podman-compose` reads the caller's rootless store, which is empty). When
-`init` skipped the unit (no systemd / no root), the stack is the caller's
-rootless store and plain `podman-compose` works. `scripts/hermes.sh status`
-probes both stores and prints the right command either way.
+Whether to prefix `sudo` depends on which podman store actually holds the
+stack, not on whether the unit file exists:
+
+- `hermes.sh init` only installs the unit file
+  (`/etc/systemd/system/podman-compose@.service`). On an existing host the
+  stack can stay in the invoking user's rootless store until it is migrated:
+  stop it first, then a plain `start`/`restart` creates it in root's store
+  inside the unit (a plain `start`/`restart` over an un-migrated rootless
+  stack collides on the published ports).
+- Unit-owned stack (unit installed and migrated via plain `start`/`restart`):
+  the unit runs as root and owns the stack in root's podman store, so logs
+  and raw `ps`/`podman-compose` reads need `sudo` (a plain `podman-compose`
+  reads the caller's empty rootless store).
+- Un-migrated stack (unit file installed but not migrated yet) and fallback
+  hosts where `init` skipped the unit (no systemd / no root): the stack is in
+  the caller's rootless store, so plain `podman-compose` works, no `sudo`.
+- `scripts/hermes.sh status` probes both stores and prints the right
+  `ps`/logs command for whichever holds the stack, so when in doubt follow
+  its hint.
 
 Retention is a no-op for health-check and cookbook (both fully permanent —
 health-check has no prune tool and no TTL; cookbook the same). Miser-money
