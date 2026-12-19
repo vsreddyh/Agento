@@ -251,6 +251,10 @@ install_stack_unit() {
         return 0
     fi
     local rendered
+    if [[ ! -f "$SCRIPTS_DIR/podman-compose@.service" ]]; then
+        warn "scripts/podman-compose@.service is missing — skipping the stack unit."
+        return 0
+    fi
     rendered="$(<"$SCRIPTS_DIR/podman-compose@.service")"
     rendered="${rendered//__REPO__/$REPO}"
     if printf '%s\n' "$rendered" | _sudo tee "$STACK_UNIT_PATH" >/dev/null \
@@ -368,11 +372,15 @@ cmd_start() {
 }
 
 cmd_stop() {
-    if systemd_available && stack_unit_installed; then
+    if systemd_available && stack_unit_installed && systemctl is-active --quiet "$STACK_UNIT_NAME"; then
         # ExecStop runs `podman-compose down`; the unit's KillMode then takes
         # the cgroup (containers and conmon) with it.
         _sudo systemctl stop "$STACK_UNIT_NAME" 2>&1 | sed 's/^/  /' || warn "systemctl stop failed."
     else
+        # An inactive unit has nothing for `systemctl stop` to run: ExecStop is
+        # skipped and it exits 0, so the stack (directly started, or adopted by
+        # the watchdog) would keep serving behind a claimed stop. Stop it
+        # directly instead.
         podman_compose -f "$COMPOSE" down 2>&1 || warn "podman-compose down failed."
     fi
     rm -f "$RUN_DIR/container-watchdog.heal-pending"
@@ -439,7 +447,8 @@ cmd_clean() {
     if systemd_available && stack_unit_installed; then
         _sudo systemctl stop "$STACK_UNIT_NAME" 2>/dev/null || true
         _sudo systemctl disable "$STACK_UNIT_NAME" 2>/dev/null || true
-        _sudo rm -f "$STACK_UNIT_PATH"
+        _sudo rm -f "$STACK_UNIT_PATH" \
+            || warn "Could not remove $STACK_UNIT_PATH — remove it by hand."
         _sudo systemctl daemon-reload 2>/dev/null || true
         info "Stack unit removed."
     fi

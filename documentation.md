@@ -192,14 +192,17 @@ Podman is daemonless: `conmon`, the per-container supervisor that enforces `rest
 
 [`scripts/podman-compose@.service`](scripts/podman-compose@.service) is a template unit, installed by `hermes.sh init` at `/etc/systemd/system/podman-compose@.service` (removed by `clean`) and instantiated as `podman-compose@docker.service` (the instance name is the compose project). Its `ExecStart`/`ExecStop` run [`scripts/stack-unit.sh`](scripts/stack-unit.sh) `up`/`down` with `Type=oneshot` + `RemainAfterExit=yes`, so the unit's cgroup persists under `/system.slice/` after `up -d` returns and the containers (and conmon) no longer depend on the shell that asked for them. `start`, `stop` and `restart` route through `systemctl` on that unit; `NO_BUILD=1` still skips the rebuild (written to `run/stack-env`, which the unit reads as its optional `EnvironmentFile=`). The unit runs as root, so the stack lives in root's podman store. Without systemd or the installed unit, `hermes.sh` falls back to direct `podman-compose`, exactly as before.
 
+`init` only *installs* the unit — it never moves an already-running stack into it, so on an existing host the first `start` or `restart` after `init` is what adopts the running stack into the unit's cgroup (existing hosts need one of those two, mirroring the watchdog above). Watchdog heals (`podman-compose up -d` run from cron) create their containers in `cron.service`'s cgroup rather than the unit's: the unit still reads `active` and the conmon stays under `/system.slice`, but only a later `hermes.sh restart` re-adopts the containers into the unit.
+
 ### `start`
 1. Starts the compose stack in detached mode, rebuilding changed layers and
    recreating containers. With the unit installed this is `systemctl restart podman-compose@docker.service` (`restart`, not `start`: an active unit would make `start` a no-op and skip the rebuild); the unit itself runs `podman-compose --env-file .env -f docker/docker-compose.yml up -d --build --force-recreate`.
    (skipped build with `NO_BUILD=1`, written to `run/stack-env` for the unit; `PI_NO_BUILD` / `HERMES_NO_BUILD` are honoured as legacy names). Without `--force-recreate` a rebuild silently keeps the OLD container running.
+   When the unit is already active, `systemctl restart` is a full stop-then-start for the stack: `ExecStop` runs `down`, which removes the containers, the pod and its network before `ExecStart` brings them back — a brief full-stack gap and new container IPs, unlike the old in-place recreate.
 2. Runs an initial retention check using [`scripts/retention.sh`](scripts/retention.sh).
 
 ### `stop`
-Gracefully halts running containers: `systemctl stop podman-compose@docker.service` (its `ExecStop` runs `podman-compose -f docker/docker-compose.yml down`), or the direct `podman-compose down` when the unit is not installed.
+Gracefully halts running containers: when the unit is **active**, `systemctl stop podman-compose@docker.service` (its `ExecStop` runs `podman-compose -f docker/docker-compose.yml down`); otherwise the direct `podman-compose down`. An installed but inactive unit (e.g. right after `init`, before the first start through the unit) falls back to the direct `down` because `systemctl stop` on an inactive unit skips `ExecStop` and exits 0 as a no-op.
 
 ### `restart`
 Rebuilds changed layers and recreates the containers: `systemctl restart podman-compose@docker.service` (whose `ExecStop`/`ExecStart` run `down` then `up -d --build --force-recreate`), or the direct `podman-compose --env-file .env -f docker/docker-compose.yml up -d --build
@@ -209,7 +212,7 @@ Rebuilds changed layers and recreates the containers: `systemctl restart podman-
 Displays container states and published ports via `podman-compose -f docker/docker-compose.yml ps`.
 
 ### `clean` (Destructive)
-Stops containers, removes the stack systemd unit, wipes volumes (`down -v`), removes `run/`, and removes the retention, sysmon and container-watchdog crontab entries. **Never touches remote MongoDB** and never deletes a tracked file; the root `.env` is never touched either.
+Stops containers, removes the stack systemd unit, wipes volumes (`down -v`), removes `run/`, and removes the retention, sysmon and container-watchdog crontab entries. The unit-file removal is best-effort: if it fails, `clean` warns and continues wiping containers, volumes, crons and `run/` rather than aborting. **Never touches remote MongoDB** and never deletes a tracked file; the root `.env` is never touched either.
 
 ---
 
