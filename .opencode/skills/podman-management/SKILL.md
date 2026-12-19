@@ -69,8 +69,12 @@ soft-deletes instead: flagged rows vanish from reads at once and TTL away
 - Inspection safe, mutation not: `start|stop|restart|init|clean`, recreating
   containers, editing live `.env` — ask first, every time, and never do
   them unannounced: this checkout may BE the live stack.
-- After compose changes, `up -d` alone does not recreate: `ps`, `podman rm -f
-  <container-name>`, `up -d <service>`. Keep the explicit
+- After compose changes, `up -d` alone does not recreate. With the stack unit
+  installed and owning the stack (root's podman store, per `hermes.sh status`),
+  use `./scripts/hermes.sh restart` (force-recreate through the unit) instead
+  of manual `rm` + `up -d`. On a rootless/direct stack: `ps`, `podman rm -f
+  <container-name>`, `up -d <service>` in the store `hermes.sh status` reports
+  (prefix `sudo` for root's store). Keep the explicit
   `podman-compose --env-file .env -f docker/docker-compose.yml` spelling —
   bare `-f` without `--env-file` runs every `${VAR}` empty.
 - `podman-compose` cannot parse `condition:` in `depends_on` — short list form only.
