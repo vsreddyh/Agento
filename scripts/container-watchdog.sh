@@ -36,12 +36,17 @@ set -euo pipefail
 # for maintenance is recreated within a minute by design — take the whole
 # stack down with `hermes.sh stop` instead.
 #
-# Recreate is `podman rm -f <name>` + `podman-compose --env-file .env
-# -f docker/docker-compose.yml up -d <service>` from the repo root (the
-# `podman_compose()` wrapper in scripts/lib/common.sh supplies those flags —
-# without `--env-file`, compose reads `.env` from `docker/` and every secret
-# falls back empty): plain `up -d` keeps a stale-"running" record, so the
-# record has to go first.
+# Recreate removes the record first and then lets compose bring the service
+# back (`podman-compose --env-file .env -f docker/docker-compose.yml up -d`,
+# from the repo root; the `podman_compose()` wrapper in scripts/lib/common.sh
+# supplies those flags — without `--env-file`, compose reads `.env` from
+# `docker/` and every secret falls back empty): plain `up -d` keeps a
+# stale-"running" record, so the record has to go first. podman-compose puts
+# the services in one pod, where a per-container `rm -f` is refused ("has
+# dependent containers") — a pod member's whole pod is removed and the
+# whole project brought back instead. Success is the container id changing:
+# `up -d` exits 0 as a no-op on the old record, so its exit code alone is
+# never proof.
 #
 # `install` / `remove` manage the every-minute crontab entry (mirroring
 # sysmon.sh). Wired into `hermes.sh init` / `clean`, like the sysmon sampler —
@@ -55,14 +60,25 @@ COMPOSE="$REPO/docker/docker-compose.yml"
 RUN_DIR="${RUN_DIR:-$REPO/run}"
 # Overridable for tests (a fake podman + temp log keep the live log clean).
 LOG_FILE="${LOG_FILE:-$RUN_DIR/container-watchdog.log}"
+# Set when the watchdog itself removed the pod for a heal. If the following
+# `up -d` fails, every service is gone and the stack reads as "intentionally
+# down" (the watchdog stands down when no sibling is live) — that is how a
+# single failed heal turns into a permanent outage. The marker keeps `check`
+# retrying the whole-project `up -d` until it succeeds; `hermes.sh stop`/`clean`
+# clear it because that is a deliberate hold.
+HEAL_FILE="$RUN_DIR/container-watchdog.heal-pending"
 
 # shellcheck source=scripts/lib/common.sh
 . "$REPO/scripts/lib/common.sh"
 load_root_env
 
 # Minimal log helpers when run standalone (hermes.sh defines these itself).
-command -v warn >/dev/null 2>&1 || warn() { echo -e "\033[1;33m[WARN]\033[0m  $*" >&2; }
-command -v info >/dev/null 2>&1 || info() { echo -e "\033[0;32m[INFO]\033[0m  $*" >&2; }
+# Test for a shell FUNCTION (declare -F), not for any command of that name:
+# /usr/bin/info (GNU texinfo) exists on the host, so `command -v info`
+# succeeded, the helper was never defined, and `install` paged texinfo and
+# exited 1 under `set -e` after already writing crontab.
+declare -F warn >/dev/null 2>&1 || warn() { echo -e "\033[1;33m[WARN]\033[0m  $*" >&2; }
+declare -F info >/dev/null 2>&1 || info() { echo -e "\033[0;32m[INFO]\033[0m  $*" >&2; }
 
 # Long-running compose services only: retention is one-shot, so an exited
 # retention record is healthy and must never trigger a recreate.
@@ -80,21 +96,53 @@ log() {
 # Shared podman helpers (compose_container_for, inspect_field, health_of)
 # live in lib/common.sh, so the watchdog and sysmon read a container the
 # same way.
+# pod_all_ours <pod> — every container in the pod is verifiably this
+# checkout's. `podman pod rm -f` removes the whole pod, and the compose
+# project name defaults to the dir basename, so every checkout on the host
+# shares `pod_docker`: the one verified container that led us here is not
+# enough. Fails CLOSED: the gate guards a destructive removal, so a failed
+# or empty listing (dead socket, sudo failure, nothing to enumerate) is a
+# refusal, not a pass. Any unverifiable member means hands off.
+pod_all_ours() {
+    local pod="$1" member members
+    if ! members="$(podman_or_sudo ps -a --filter "pod=${pod}" --format '{{.Names}}' 2>/dev/null)"; then
+        return 1
+    fi
+    [[ -n "$members" ]] || return 1
+    while IFS= read -r member; do
+        [[ -z "$member" ]] && continue
+        container_is_ours "$member" || return 1
+    done <<<"$members"
+    return 0
+}
+
 # recreate <service> <container-or-empty> <reason> — drop the (possibly
-# stale) record, then let compose bring exactly this service back. `up -d`
-# alone would keep a stale-"running" record (config unchanged), so the
-# `rm -f` first is the whole fix, not belt and braces. Before the record
-# goes, its last words are preserved in the log: exit code, OOM flag and
-# daemon error plus a bounded log tail — `rm -f` destroys all three, so
-# this happens here, once, for every recreate path (not just the exited
-# one, where the evidence is most obviously needed).
+# stale) record, then let compose bring the service back. `up -d` alone
+# would keep a stale-"running" record (config unchanged), so the removal
+# first is the whole fix, not belt and braces. Before the record goes, its
+# last words are preserved in the log: exit code, OOM flag and daemon error
+# plus a bounded log tail — the removal destroys all three, so this happens
+# here, once, for every recreate path (not just the exited one, where the
+# evidence is most obviously needed).
+#
+# podman-compose puts every service of a project in ONE pod, and a
+# per-container `rm -f` inside a pod is refused ("has dependent containers
+# which must be removed before it"). A pod member's whole pod is therefore
+# removed and the whole project brought back; only a container outside a pod
+# is recreated per service. A failed removal is a failed recreate, never a
+# silently continued one.
+#
+# Success is verified by the container id changing: `up -d` exits 0 as a
+# no-op while the old record still exists (that false success once logged
+# "recreated" forever on a record that never changed), so the exit code is
+# not proof on its own.
 recreate() {
-    local svc="$1" name="$2" reason="$3" detail
+    local svc="$1" name="$2" reason="$3" detail pod old_id new_id new_name rm_out
     if [[ -n "$name" ]]; then
         # Preserve the triage signal before the record is destroyed (#644):
         # exit code, OOM flag and daemon error distinguish a crash from a
         # silent death, and a bounded log tail keeps the last words.
-        # `podman rm -f` destroys all three, so this happens here, once,
+        # The removal destroys all three, so this happens here, once,
         # for every recreate path — not just the exited one, where the
         # evidence is most obviously needed.
         detail="$(inspect_field "$name" 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}')"
@@ -102,16 +150,71 @@ recreate() {
         podman_or_sudo logs --tail 30 "$name" 2>/dev/null | head -c 4000 >>"$LOG_FILE" 2>&1 || true
         reason="$reason${detail:+, $detail}"
         log "$svc ($name): $reason — recreating"
-        podman_or_sudo rm -f "$name" >/dev/null 2>&1 || true
+        # Read the identity BEFORE removing: the pod decides how to remove,
+        # the id decides afterwards whether anything actually changed.
+        pod="$(inspect_field "$name" '{{.Pod}}' 2>/dev/null || true)"
+        old_id="$(inspect_field "$name" '{{.Id}}' 2>/dev/null || true)"
+        if [[ -n "$pod" ]]; then
+            log "$svc ($name): in pod $pod, where per-container rm is refused — recreating the whole pod"
+            if ! pod_all_ours "$pod"; then
+                log "$svc ($name): pod $pod holds containers that are not verifiably this checkout's — leaving the pod alone"
+                return 0
+            fi
+            mkdir -p "$RUN_DIR"
+            printf '%s\n' "$svc" >"$HEAL_FILE"
+            if ! podman_or_sudo pod rm -f "$pod" >>"$LOG_FILE" 2>&1; then
+                log "$svc: RECREATE FAILED — pod rm $pod failed — manual 'hermes.sh restart' needed"
+                return 1
+            fi
+            # No service argument: the whole pod went down, so the whole
+            # project comes back (a per-service up would start only one).
+            if ! podman_compose -f "$COMPOSE" up -d >>"$LOG_FILE" 2>&1; then
+                log "$svc: RECREATE FAILED — up -d after pod rm $pod failed — manual 'hermes.sh restart' needed"
+                return 1
+            fi
+        else
+            if ! rm_out="$(podman_or_sudo rm -f "$name" 2>&1)"; then
+                log "$svc ($name): RECREATE FAILED — rm failed: ${rm_out:0:500} — manual 'hermes.sh restart' needed"
+                return 1
+            fi
+            if ! podman_compose -f "$COMPOSE" up -d "$svc" >>"$LOG_FILE" 2>&1; then
+                log "$svc: RECREATE FAILED — manual 'hermes.sh restart' needed"
+                return 1
+            fi
+        fi
+        # `up -d` exiting 0 proves nothing (a stale record survives it as a
+        # no-op), so success is the id actually changing. The name can change
+        # on recreate, so fall back to compose discovery when the old name is
+        # gone.
+        new_id="$(inspect_field "$name" '{{.Id}}' 2>/dev/null || true)"
+        if [[ -z "$new_id" ]]; then
+            new_name="$(compose_container_for "$svc")"
+            if [[ -n "$new_name" ]]; then
+                new_id="$(inspect_field "$new_name" '{{.Id}}' 2>/dev/null || true)"
+            fi
+        fi
+        if [[ -n "$new_id" && "$new_id" != "$old_id" ]]; then
+            rm -f "$HEAL_FILE"
+            log "$svc: recreated"
+        else
+            log "$svc: RECREATE FAILED — record unchanged (up -d left the old container) — manual 'hermes.sh restart' needed"
+            return 1
+        fi
     else
         log "$svc: $reason — recreating"
-    fi
-    # shellcheck disable=SC2086
-    if podman_compose -f "$COMPOSE" up -d "$svc" >>"$LOG_FILE" 2>&1; then
+        if ! podman_compose -f "$COMPOSE" up -d "$svc" >>"$LOG_FILE" 2>&1; then
+            log "$svc: RECREATE FAILED — manual 'hermes.sh restart' needed"
+            return 1
+        fi
+        # `up -d` exiting 0 is not proof: it can be a no-op. With no old
+        # record/id to compare, a running container that passes ownership
+        # verification is the proof.
+        new_name="$(compose_container_for "$svc")"
+        if [[ -z "$new_name" ]] || [[ "$(inspect_field "$new_name" '{{.State.Running}}')" != "true" ]]; then
+            log "$svc: RECREATE FAILED — no running verified container after up -d — manual 'hermes.sh restart' needed"
+            return 1
+        fi
         log "$svc: recreated"
-    else
-        log "$svc: RECREATE FAILED — manual 'hermes.sh restart' needed"
-        return 1
     fi
 }
 
@@ -156,6 +259,37 @@ any_live() {
         if peer_live "$svc"; then
             return 0
         fi
+    done
+    return 1
+}
+
+# verified_live <service> — a running, verified container whose process
+# actually answers an exec probe. any_live/peer_live read the record only,
+# and a #644 zombie also reads "running"; anything that decides the stack
+# is genuinely back (or that a heal marker may be cleared) must use this.
+verified_live() {
+    local svc="$1" name
+    name="$(compose_container_for "$svc")"
+    [[ -n "$name" ]] || return 1
+    [[ "$(inspect_field "$name" '{{.State.Running}}')" == "true" ]] || return 1
+    podman_or_sudo exec "$name" true >/dev/null 2>&1
+}
+
+# all_verified_live — every long-running service is verified live: the
+# proof a whole-project `up -d` actually restored the stack.
+all_verified_live() {
+    local svc
+    for svc in $SERVICES; do
+        verified_live "$svc" || return 1
+    done
+    return 0
+}
+
+# any_verified_live — at least one long-running service is verified live.
+any_verified_live() {
+    local svc
+    for svc in $SERVICES; do
+        verified_live "$svc" && return 0
     done
     return 1
 }
@@ -299,6 +433,32 @@ check() {
         for svc in $SERVICES; do
             check_service "$svc" || rc=1
         done
+        # A heal that removed the pod and then failed to bring it back: no
+        # sibling is live, so the per-service pass above stood down. Retry the
+        # whole project here until it succeeds (or the operator stops the
+        # stack, which clears the marker).
+        if [[ -f "$HEAL_FILE" ]]; then
+            if any_verified_live; then
+                # The stack is genuinely back (e.g. an operator started it):
+                # the marker's intent is satisfied. A record-only "running"
+                # zombie does NOT count — the per-service pass above retries
+                # that, and the marker must stay for the whole-project retry.
+                rm -f "$HEAL_FILE"
+            elif ! any_live; then
+                # The pod is gone (the heal removed it) and nothing is up:
+                # retry the whole project, and require proof — `up -d`
+                # exiting 0 is not proof (a no-op on a stale record is the
+                # incident's false success).
+                if podman_compose -f "$COMPOSE" up -d >>"$LOG_FILE" 2>&1 && all_verified_live; then
+                    rm -f "$HEAL_FILE"
+                    rc=0
+                    log "pending heal: project up -d restored the stack (all services verified live)"
+                else
+                    rc=1
+                    log "pending heal: project up -d did not restore the stack — will retry next minute"
+                fi
+            fi
+        fi
         prev="$(cat "$STATE_FILE" 2>/dev/null || true)"
         if any_live; then
             cur=up
@@ -315,6 +475,8 @@ check() {
         if [[ "$prev" != "$cur" && (-n "$prev" || "$cur" == "down") ]]; then
             if [[ "$cur" == "up" ]]; then
                 log "stack live again — resuming checks"
+            elif [[ -f "$HEAL_FILE" ]]; then
+                log "no live services yet — pending heal keeps retrying the whole project"
             elif _podman_store_alive; then
                 log "no live services — leaving the stack alone until one returns"
             else
