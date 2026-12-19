@@ -64,15 +64,18 @@ workspace/portals + workspace/portfolio-resume stay on disk, orphaned (retired s
 - Docs: `README.md` = quick start; `documentation.md` = deep dive.
 - `scripts/hermes.sh` = single entry point (`init|start|stop|restart|status|clean`),
   a thin Podman orchestrator over `docker/docker-compose.yml`. No host installs.
-  `start`/`stop`/`restart` go through the `podman-compose@docker.service` systemd
+  `start`/`restart` go through the `podman-compose@docker.service` systemd
   unit once `init` has installed it (`scripts/podman-compose@.service` →
-  `/etc/systemd/system/podman-compose@.service`, removed by `clean`), so the
-  stack's conmon lives in a persistent `/system.slice/` cgroup instead of the
-  invoking agent session's scope; without systemd or the unit they fall back to
-  direct `podman-compose`. The unit runs as root, so the stack lives in root's
-  podman store (when it is installed, `start`'s image prune targets root's
-  store, `clean` wipes root's store and the caller's store, while `status`
-  probes both stores and reads whichever holds this checkout's containers —
+  `/etc/systemd/system/podman-compose@.service`, removed by `clean`); `stop`
+  uses the unit only while it is active, and otherwise stops directly with
+  `podman-compose down` on both stores (root's and the caller's rootless one).
+  The unit keeps the stack's conmon in a persistent `/system.slice/` cgroup
+  instead of the invoking agent session's scope; without systemd or the unit
+  all three fall back to direct `podman-compose`. The unit runs as root, so
+  the stack lives in root's podman store (when it is installed, `start`'s
+  image prune targets root's store, `clean` wipes root's store and the
+  caller's store, while `status` probes both stores and reads whichever holds
+  this checkout's containers —
   root's for a unit-owned or un-migrated root-session stack, the caller's
   rootless store otherwise): a stack already in root's
   store is recreated inside the unit by the first plain `start`/`restart`,

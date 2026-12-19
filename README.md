@@ -132,7 +132,7 @@ podman-compose --env-file .env -f docker/docker-compose.yml logs -f health-api  
 
 ## Management CLI
 
-`scripts/hermes.sh` is the single entry-point orchestrator — run the commands, not the parenthesised spellings, which are what the script's `podman_compose()` wrapper executes (it supplies `--env-file .env -f docker/docker-compose.yml` from the repo root; bare `podman-compose` fails wherever secrets are interpolated — `up`/`build` — without them, while read-only `ps`/`down` work as written). Once `init` has installed the stack systemd unit, `start`/`stop`/`restart` go through `systemctl` on `podman-compose@docker.service` instead of calling compose directly ([documentation.md → stack supervision](documentation.md#stack-supervision-podman-composedockerservice)):
+`scripts/hermes.sh` is the single entry-point orchestrator — run the commands, not the parenthesised spellings, which are what the script's `podman_compose()` wrapper executes (it supplies `--env-file .env -f docker/docker-compose.yml` from the repo root; bare `podman-compose` fails wherever secrets are interpolated — `up`/`build` — without them, while read-only `ps`/`down` work as written). Once `init` has installed the stack systemd unit, `start`/`restart` go through `systemctl` on `podman-compose@docker.service` instead of calling compose directly; `stop` does too only while the unit is active (otherwise it stops directly with `podman-compose down` on both stores — see the table below) ([documentation.md → stack supervision](documentation.md#stack-supervision-podman-composedockerservice)):
 
 | Command | Action |
 |---|---|
