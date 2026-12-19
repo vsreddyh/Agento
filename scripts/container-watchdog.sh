@@ -36,12 +36,17 @@ set -euo pipefail
 # for maintenance is recreated within a minute by design — take the whole
 # stack down with `hermes.sh stop` instead.
 #
-# Recreate is `podman rm -f <name>` + `podman-compose --env-file .env
-# -f docker/docker-compose.yml up -d <service>` from the repo root (the
-# `podman_compose()` wrapper in scripts/lib/common.sh supplies those flags —
-# without `--env-file`, compose reads `.env` from `docker/` and every secret
-# falls back empty): plain `up -d` keeps a stale-"running" record, so the
-# record has to go first.
+# Recreate removes the record first and then lets compose bring the service
+# back (`podman-compose --env-file .env -f docker/docker-compose.yml up -d`,
+# from the repo root; the `podman_compose()` wrapper in scripts/lib/common.sh
+# supplies those flags — without `--env-file`, compose reads `.env` from
+# `docker/` and every secret falls back empty): plain `up -d` keeps a
+# stale-"running" record, so the record has to go first. podman-compose puts
+# the services in one pod, where a per-container `rm -f` is refused ("has
+# dependent containers") — a pod member's whole pod is removed and the
+# whole project brought back instead. Success is the container id changing:
+# `up -d` exits 0 as a no-op on the old record, so its exit code alone is
+# never proof.
 #
 # `install` / `remove` manage the every-minute crontab entry (mirroring
 # sysmon.sh). Wired into `hermes.sh init` / `clean`, like the sysmon sampler —
@@ -61,8 +66,12 @@ LOG_FILE="${LOG_FILE:-$RUN_DIR/container-watchdog.log}"
 load_root_env
 
 # Minimal log helpers when run standalone (hermes.sh defines these itself).
-command -v warn >/dev/null 2>&1 || warn() { echo -e "\033[1;33m[WARN]\033[0m  $*" >&2; }
-command -v info >/dev/null 2>&1 || info() { echo -e "\033[0;32m[INFO]\033[0m  $*" >&2; }
+# Test for a shell FUNCTION (declare -F), not for any command of that name:
+# /usr/bin/info (GNU texinfo) exists on the host, so `command -v info`
+# succeeded, the helper was never defined, and `install` paged texinfo and
+# exited 1 under `set -e` after already writing crontab.
+declare -F warn >/dev/null 2>&1 || warn() { echo -e "\033[1;33m[WARN]\033[0m  $*" >&2; }
+declare -F info >/dev/null 2>&1 || info() { echo -e "\033[0;32m[INFO]\033[0m  $*" >&2; }
 
 # Long-running compose services only: retention is one-shot, so an exited
 # retention record is healthy and must never trigger a recreate.
@@ -81,20 +90,32 @@ log() {
 # live in lib/common.sh, so the watchdog and sysmon read a container the
 # same way.
 # recreate <service> <container-or-empty> <reason> — drop the (possibly
-# stale) record, then let compose bring exactly this service back. `up -d`
-# alone would keep a stale-"running" record (config unchanged), so the
-# `rm -f` first is the whole fix, not belt and braces. Before the record
-# goes, its last words are preserved in the log: exit code, OOM flag and
-# daemon error plus a bounded log tail — `rm -f` destroys all three, so
-# this happens here, once, for every recreate path (not just the exited
-# one, where the evidence is most obviously needed).
+# stale) record, then let compose bring the service back. `up -d` alone
+# would keep a stale-"running" record (config unchanged), so the removal
+# first is the whole fix, not belt and braces. Before the record goes, its
+# last words are preserved in the log: exit code, OOM flag and daemon error
+# plus a bounded log tail — the removal destroys all three, so this happens
+# here, once, for every recreate path (not just the exited one, where the
+# evidence is most obviously needed).
+#
+# podman-compose puts every service of a project in ONE pod, and a
+# per-container `rm -f` inside a pod is refused ("has dependent containers
+# which must be removed before it"). A pod member's whole pod is therefore
+# removed and the whole project brought back; only a container outside a pod
+# is recreated per service. A failed removal is a failed recreate, never a
+# silently continued one.
+#
+# Success is verified by the container id changing: `up -d` exits 0 as a
+# no-op while the old record still exists (that false success once logged
+# "recreated" forever on a record that never changed), so the exit code is
+# not proof on its own.
 recreate() {
-    local svc="$1" name="$2" reason="$3" detail
+    local svc="$1" name="$2" reason="$3" detail pod old_id new_id new_name rm_out
     if [[ -n "$name" ]]; then
         # Preserve the triage signal before the record is destroyed (#644):
         # exit code, OOM flag and daemon error distinguish a crash from a
         # silent death, and a bounded log tail keeps the last words.
-        # `podman rm -f` destroys all three, so this happens here, once,
+        # The removal destroys all three, so this happens here, once,
         # for every recreate path — not just the exited one, where the
         # evidence is most obviously needed.
         detail="$(inspect_field "$name" 'exit={{.State.ExitCode}} oom={{.State.OOMKilled}} err={{.State.Error}}')"
@@ -102,16 +123,57 @@ recreate() {
         podman_or_sudo logs --tail 30 "$name" 2>/dev/null | head -c 4000 >>"$LOG_FILE" 2>&1 || true
         reason="$reason${detail:+, $detail}"
         log "$svc ($name): $reason — recreating"
-        podman_or_sudo rm -f "$name" >/dev/null 2>&1 || true
+        # Read the identity BEFORE removing: the pod decides how to remove,
+        # the id decides afterwards whether anything actually changed.
+        pod="$(inspect_field "$name" '{{.Pod}}' 2>/dev/null || true)"
+        old_id="$(inspect_field "$name" '{{.Id}}' 2>/dev/null || true)"
+        if [[ -n "$pod" ]]; then
+            log "$svc ($name): in pod $pod, where per-container rm is refused — recreating the whole pod"
+            if ! podman_or_sudo pod rm -f "$pod" >>"$LOG_FILE" 2>&1; then
+                log "$svc: RECREATE FAILED — pod rm $pod failed — manual 'hermes.sh restart' needed"
+                return 1
+            fi
+            # No service argument: the whole pod went down, so the whole
+            # project comes back (a per-service up would start only one).
+            if ! podman_compose -f "$COMPOSE" up -d >>"$LOG_FILE" 2>&1; then
+                log "$svc: RECREATE FAILED — up -d after pod rm $pod failed — manual 'hermes.sh restart' needed"
+                return 1
+            fi
+        else
+            if ! rm_out="$(podman_or_sudo rm -f "$name" 2>&1)"; then
+                log "$svc ($name): RECREATE FAILED — rm failed: ${rm_out:0:500} — manual 'hermes.sh restart' needed"
+                return 1
+            fi
+            if ! podman_compose -f "$COMPOSE" up -d "$svc" >>"$LOG_FILE" 2>&1; then
+                log "$svc: RECREATE FAILED — manual 'hermes.sh restart' needed"
+                return 1
+            fi
+        fi
+        # `up -d` exiting 0 proves nothing (a stale record survives it as a
+        # no-op), so success is the id actually changing. The name can change
+        # on recreate, so fall back to compose discovery when the old name is
+        # gone.
+        new_id="$(inspect_field "$name" '{{.Id}}' 2>/dev/null || true)"
+        if [[ -z "$new_id" ]]; then
+            new_name="$(compose_container_for "$svc")"
+            if [[ -n "$new_name" ]]; then
+                new_id="$(inspect_field "$new_name" '{{.Id}}' 2>/dev/null || true)"
+            fi
+        fi
+        if [[ -n "$new_id" && "$new_id" != "$old_id" ]]; then
+            log "$svc: recreated"
+        else
+            log "$svc: RECREATE FAILED — record unchanged (up -d left the old container) — manual 'hermes.sh restart' needed"
+            return 1
+        fi
     else
         log "$svc: $reason — recreating"
-    fi
-    # shellcheck disable=SC2086
-    if podman_compose -f "$COMPOSE" up -d "$svc" >>"$LOG_FILE" 2>&1; then
-        log "$svc: recreated"
-    else
-        log "$svc: RECREATE FAILED — manual 'hermes.sh restart' needed"
-        return 1
+        if podman_compose -f "$COMPOSE" up -d "$svc" >>"$LOG_FILE" 2>&1; then
+            log "$svc: recreated"
+        else
+            log "$svc: RECREATE FAILED — manual 'hermes.sh restart' needed"
+            return 1
+        fi
     fi
 }
 
