@@ -1,0 +1,42 @@
+# Template unit for the Agento container stack, installed by
+# `scripts/hermes.sh init` as /etc/systemd/system/podman-compose@.service and
+# instantiated as podman-compose@docker.service (the instance name is the
+# compose project). `__REPO__` is replaced with the checkout path at install
+# time; `clean` removes the installed copy.
+#
+# Why this exists: podman is daemonless. conmon supervises each container
+# (and is what evaluates `restart: unless-stopped`) as a child of whatever
+# shell launched compose, inheriting that shell's cgroup. A stack started from
+# an agent/T3 session therefore lived in the session's t3code-opencode-*.scope,
+# and ending the session made systemd SIGKILL conmon with it: the container
+# record stayed Up, the restart policy was never evaluated, and the app served
+# 502 for hours. Owning the stack from a real unit keeps conmon in a
+# persistent /system.slice cgroup that outlives any shell.
+
+[Unit]
+Description=Agento container stack (podman-compose project %i)
+Documentation=https://github.com/vsreddyh/Agento/blob/main/documentation.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# oneshot + RemainAfterExit: ExecStart (`up -d`) returns once the containers
+# are detached, and the unit must stay active anyway -- otherwise systemd
+# would tear down the cgroup (and with it conmon and the containers) right
+# after it returns. That persistent cgroup is the whole point.
+Type=oneshot
+RemainAfterExit=yes
+# Same working directory the stack is normally run from (repo root);
+# stack-unit.sh resolves the checkout from its own path regardless.
+WorkingDirectory=__REPO__
+# Optional: `hermes.sh start` writes NO_BUILD=1 here. The leading `-` makes a
+# missing file (the normal build-and-recreate case) a non-error.
+EnvironmentFile=-__REPO__/run/stack-env
+ExecStart=/bin/bash __REPO__/scripts/stack-unit.sh up
+ExecStop=/bin/bash __REPO__/scripts/stack-unit.sh down
+# A build can take many minutes; stopping should stay bounded.
+TimeoutStartSec=infinity
+TimeoutStopSec=120
+# `systemctl stop` must take the containers and conmon with it, not just the
+# stack-unit.sh process.
+KillMode=control-group

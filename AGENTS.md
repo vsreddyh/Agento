@@ -64,6 +64,12 @@ workspace/portals + workspace/portfolio-resume stay on disk, orphaned (retired s
 - Docs: `README.md` = quick start; `documentation.md` = deep dive.
 - `scripts/hermes.sh` = single entry point (`init|start|stop|restart|status|clean`),
   a thin Podman orchestrator over `docker/docker-compose.yml`. No host installs.
+  `start`/`stop`/`restart` go through the `podman-compose@docker.service` systemd
+  unit once `init` has installed it (`scripts/podman-compose@.service` →
+  `/etc/systemd/system/podman-compose@.service`, removed by `clean`), so the
+  stack's conmon lives in a persistent `/system.slice/` cgroup instead of the
+  invoking agent session's scope; without systemd or the unit they fall back to
+  direct `podman-compose`.
   `init` self-installs the host tools it needs: **podman + compose, curl,
   python3, cron** (only git + sudo must pre-exist). Container harness only —
   `init` never installs the opencode CLI. health-api (`:8001` compose default —

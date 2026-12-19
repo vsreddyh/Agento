@@ -171,13 +171,13 @@ T3/opencode talks directly to OpenCode Go (`https://opencode.ai/zen/go/v1`) usin
 
 ## Stack Lifecycle (Podman)
 
-All container management is orchestrated through [`scripts/hermes.sh`](scripts/hermes.sh), backed by [`docker/docker-compose.yml`](docker/docker-compose.yml). Run the commands through the script, not the parenthesised spellings: the script's `podman_compose()` wrapper adds `--env-file .env -f docker/docker-compose.yml` from the repo root, and the bare `podman-compose` spellings below fail wherever secrets are interpolated (`up`/`build`) without those flags — read-only ones (`down`/`ps`) work as written.
+All container management is orchestrated through [`scripts/hermes.sh`](scripts/hermes.sh), backed by [`docker/docker-compose.yml`](docker/docker-compose.yml) and (once `init` has installed it) the `podman-compose@docker.service` systemd unit below. Run the commands through the script, not the parenthesised spellings: the script's `podman_compose()` wrapper adds `--env-file .env -f docker/docker-compose.yml` from the repo root, and the bare `podman-compose` spellings below fail wherever secrets are interpolated (`up`/`build`) without those flags — read-only ones (`down`/`ps`) work as written.
 
 ### `init`
 1. Verifies host dependencies (podman, compose, python3, curl, cron) and installs missing requirements.
 2. Builds the `health-api`, `retention` and `wol-relay` images.
 3. Initializes root `.env` from `.env.example` if not already present.
-4. Installs the daily data retention cron job (runs daily at 03:00), the sysmon sampler, and the container watchdog (every minute).
+4. Installs the daily data retention cron job (runs daily at 03:00), the sysmon sampler, the container watchdog (every minute), and the stack systemd unit (below).
 5. Installs the Google Workspace/Gmail MCP server into `.workspace-mcp/venv` (`./scripts/build-workspace-mcp.sh`). A failure warns instead of aborting — the container stack does not need it.
 
 ### `container-watchdog` (every minute, via cron)
@@ -186,25 +186,30 @@ Podman can report a dead container as `Up (healthy)` (#644): when the process ex
 
 The cron installs on `hermes.sh init` (or immediately via `scripts/container-watchdog.sh install`) — `start`/`restart` never install it, so existing hosts need one of those two before the watchdog is live.
 
+### stack supervision (`podman-compose@docker.service`)
+
+Podman is daemonless: `conmon`, the per-container supervisor that enforces `restart: unless-stopped`, is a child of whatever shell launched compose and inherits that shell's cgroup. A stack started from an agent/T3 session therefore ran inside the session's `t3code-opencode-*.scope`, and when the session ended systemd stopped the scope and SIGKILLed conmon with it (`Killing process <pid> (conmon) with signal SIGKILL`): the container record stayed `Up (unhealthy)`, the restart policy was never evaluated (conmon was the thing evaluating it), and the app served 502 for ~13 hours.
+
+[`scripts/podman-compose@.service`](scripts/podman-compose@.service) is a template unit, installed by `hermes.sh init` at `/etc/systemd/system/podman-compose@.service` (removed by `clean`) and instantiated as `podman-compose@docker.service` (the instance name is the compose project). Its `ExecStart`/`ExecStop` run [`scripts/stack-unit.sh`](scripts/stack-unit.sh) `up`/`down` with `Type=oneshot` + `RemainAfterExit=yes`, so the unit's cgroup persists under `/system.slice/` after `up -d` returns and the containers (and conmon) no longer depend on the shell that asked for them. `start`, `stop` and `restart` route through `systemctl` on that unit; `NO_BUILD=1` still skips the rebuild (written to `run/stack-env`, which the unit reads as its optional `EnvironmentFile=`). The unit runs as root, so the stack lives in root's podman store. Without systemd or the installed unit, `hermes.sh` falls back to direct `podman-compose`, exactly as before.
+
 ### `start`
 1. Starts the compose stack in detached mode, rebuilding changed layers and
-   recreating containers: `podman-compose --env-file .env -f docker/docker-compose.yml up -d --build --force-recreate`
-   (skipped build with `NO_BUILD=1`; `PI_NO_BUILD` / `HERMES_NO_BUILD` are honoured as legacy names). Without `--force-recreate` a rebuild silently keeps the OLD container running.
+   recreating containers. With the unit installed this is `systemctl restart podman-compose@docker.service` (`restart`, not `start`: an active unit would make `start` a no-op and skip the rebuild); the unit itself runs `podman-compose --env-file .env -f docker/docker-compose.yml up -d --build --force-recreate`.
+   (skipped build with `NO_BUILD=1`, written to `run/stack-env` for the unit; `PI_NO_BUILD` / `HERMES_NO_BUILD` are honoured as legacy names). Without `--force-recreate` a rebuild silently keeps the OLD container running.
 2. Runs an initial retention check using [`scripts/retention.sh`](scripts/retention.sh).
 
 ### `stop`
-Gracefully halts running containers: `podman-compose -f docker/docker-compose.yml down`.
+Gracefully halts running containers: `systemctl stop podman-compose@docker.service` (its `ExecStop` runs `podman-compose -f docker/docker-compose.yml down`), or the direct `podman-compose down` when the unit is not installed.
 
 ### `restart`
-Rebuilds changed layers and recreates containers in place (`podman-compose --env-file .env -f docker/docker-compose.yml up -d --build
---force-recreate`) — not a stop-then-start (no `down`; containers are never
-removed, just recreated). Like `start`, the flags matter: without `--env-file`, secrets silently fall back empty.
+Rebuilds changed layers and recreates the containers: `systemctl restart podman-compose@docker.service` (whose `ExecStop`/`ExecStart` run `down` then `up -d --build --force-recreate`), or the direct `podman-compose --env-file .env -f docker/docker-compose.yml up -d --build
+--force-recreate` when the unit is not installed. Like `start`, the flags matter: without `--env-file`, secrets silently fall back empty.
 
 ### `status`
 Displays container states and published ports via `podman-compose -f docker/docker-compose.yml ps`.
 
 ### `clean` (Destructive)
-Stops containers, wipes volumes (`down -v`), removes `run/`, and removes the retention, sysmon and container-watchdog crontab entries. **Never touches remote MongoDB** and never deletes a tracked file; the root `.env` is never touched either.
+Stops containers, removes the stack systemd unit, wipes volumes (`down -v`), removes `run/`, and removes the retention, sysmon and container-watchdog crontab entries. **Never touches remote MongoDB** and never deletes a tracked file; the root `.env` is never touched either.
 
 ---
 
@@ -333,7 +338,7 @@ curl http://<host>:8080/api/tasks/changes -H "Authorization: Bearer <PASSWORD>"
 There is no local MongoDB service — every environment (dev included) uses the Atlas `MONGODB_URI`. Isolate development by pointing `MONGODB_URI`/`MONGODB_DB` at a separate throwaway database, but mind **which direction wins**, because it differs per entry point:
 
 - **MCP servers** (`scripts/mcp-run.sh`, `scripts/workspace-mcp.sh`) load with `load_root_env_fill`: a value already **exported** in the environment wins over the file. So `export MONGODB_DB=agento_dev` in the shell that starts T3 redirects the agent.
-- **Compose and the orchestrator scripts** (`scripts/hermes.sh`, `scripts/retention.sh`, `scripts/sysmon.sh`, `scripts/container-watchdog.sh`) load with `load_root_env`, where the **file wins**. Exporting a throwaway `MONGODB_URI` there does nothing — edit `.env` (or point a separate checkout at a separate `.env`).
+- **Compose and the orchestrator scripts** (`scripts/hermes.sh`, `scripts/retention.sh`, `scripts/sysmon.sh`, `scripts/container-watchdog.sh`, and the stack unit's `scripts/stack-unit.sh`) load with `load_root_env`, where the **file wins**. Exporting a throwaway `MONGODB_URI` there does nothing — edit `.env` (or point a separate checkout at a separate `.env`).
 
 ---
 
