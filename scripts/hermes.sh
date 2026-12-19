@@ -46,9 +46,9 @@ Usage: $(basename "$0") <command>
 
 Commands:
   init       Build images, seed the root .env, set up host tools (curl, podman, python, cron), install the Gmail MCP server, retention cron, sysmon sampler, container watchdog and the stack systemd unit
-  start      Start the whole container stack (health-api, proxy, wol-relay, retention) through the systemd unit
+  start      Start the whole container stack (health-api, proxy, wol-relay, retention) through the systemd unit (a full down+up when the unit is active; NO_BUILD=1 skips the build)
   stop       Stop the container stack (through the systemd unit when installed)
-  restart    Recreate containers in place (through the systemd unit; up --build --force-recreate when not installed)
+  restart    Rebuild and restart the stack (through the systemd unit: down then up --build --force-recreate, new container IPs; up --build --force-recreate when not installed)
   status     Show all service states
   clean      Wipe run state, containers, cron and the stack unit. Destructive.
 EOF
@@ -447,10 +447,12 @@ cmd_clean() {
     if systemd_available && stack_unit_installed; then
         _sudo systemctl stop "$STACK_UNIT_NAME" 2>/dev/null || true
         _sudo systemctl disable "$STACK_UNIT_NAME" 2>/dev/null || true
-        _sudo rm -f "$STACK_UNIT_PATH" \
-            || warn "Could not remove $STACK_UNIT_PATH — remove it by hand."
+        if _sudo rm -f "$STACK_UNIT_PATH"; then
+            info "Stack unit removed."
+        else
+            warn "Could not remove $STACK_UNIT_PATH — remove it by hand."
+        fi
         _sudo systemctl daemon-reload 2>/dev/null || true
-        info "Stack unit removed."
     fi
 
     podman_compose -f "$COMPOSE" down -v 2>&1 || true
