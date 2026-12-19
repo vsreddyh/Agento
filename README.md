@@ -137,11 +137,13 @@ podman-compose --env-file .env -f docker/docker-compose.yml logs -f health-api  
 | Command | Action |
 |---|---|
 | `./scripts/hermes.sh init` | Self-installs host deps (curl, podman + compose, python3, cron), builds images, creates the exports dir, sets up cron and installs the `podman-compose@docker.service` systemd unit. Container harness only — never installs the opencode CLI. |
-| `./scripts/hermes.sh start` | Starts all services through the unit (`systemctl restart podman-compose@docker.service` → `podman-compose --env-file .env -f docker/docker-compose.yml up -d --build --force-recreate`, plain `up -d` with `NO_BUILD=1`; direct compose when the unit is absent) and runs retention once. |
+| `./scripts/hermes.sh start` | Starts all services through the unit (`systemctl restart podman-compose@docker.service` → `podman-compose --env-file .env -f docker/docker-compose.yml up -d --build --force-recreate`, plain `up -d` with `NO_BUILD=1`; direct compose when the unit is absent), prunes dangling images in root's store through the unit, and runs retention once. |
 | `./scripts/hermes.sh stop` | Shuts down the stack (`systemctl stop podman-compose@docker.service`, i.e. `podman-compose down`, when the unit is **active**; direct `down` otherwise, including an installed-but-inactive unit). |
 | `./scripts/hermes.sh restart` | Rebuilds changed layers and recreates containers through the unit (`systemctl restart`, or direct `podman-compose ... up -d --build --force-recreate` when it is absent). |
-| `./scripts/hermes.sh status` | Displays container health and published ports (`podman-compose ps`). |
+| `./scripts/hermes.sh status` | Displays container health and published ports: `sudo podman-compose ps` in root's store when the unit is installed, otherwise `podman-compose ps` in the invoking user's store. |
 | `./scripts/hermes.sh clean` | **Destructive.** Wipes containers, volumes, `run/`, the stack systemd unit, and the retention/sysmon/container-watchdog cron entries. Remote MongoDB and every tracked file are untouched. |
+
+The unit runs as root and owns the stack in root's podman store: a stack already there is recreated inside the unit by a plain `start`/`restart`, while a rootless stack started by another user cannot be "adopted" — stop it first, then start through the unit (see [documentation.md → stack supervision](documentation.md#stack-supervision-podman-composedockerservice)).
 
 ---
 

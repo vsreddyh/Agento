@@ -355,7 +355,9 @@ cmd_start() {
         _sudo systemctl restart "$STACK_UNIT_NAME" 2>&1 | sed 's/^/  /' \
             || { error "systemctl restart $STACK_UNIT_NAME failed."; exit 1; }
         if [[ "$no_build" != "1" ]]; then
-            podman image prune -f 2>&1 | sed 's/^/  /' || true
+            # The unit runs as root, so the images it builds live in root's
+            # store; prune that store, not the caller's.
+            _sudo podman image prune -f 2>&1 | sed 's/^/  /' || true
         fi
     elif [[ "$no_build" == "1" ]]; then
         podman_compose -f "$COMPOSE" up -d 2>&1 || { error "podman-compose up failed."; exit 1; }
@@ -423,7 +425,13 @@ cmd_restart() {
 # ────────────────────────────────────────────────────────────
 cmd_status() {
     echo "Stack Status (podman stack)" && echo ""
-    podman_compose -f "$COMPOSE" ps
+    if systemd_available && stack_unit_installed; then
+        # The unit runs as root and owns the stack in root's store; the
+        # caller's rootless store may hold stale containers or nothing.
+        _sudo podman-compose --env-file "$REPO/.env" -f "$COMPOSE" ps
+    else
+        podman_compose -f "$COMPOSE" ps
+    fi
     echo ""
     echo "Logs (from repo root): podman-compose --env-file .env -f docker/docker-compose.yml logs -f <service>"
 }
@@ -447,6 +455,10 @@ cmd_clean() {
     if systemd_available && stack_unit_installed; then
         _sudo systemctl stop "$STACK_UNIT_NAME" 2>/dev/null || true
         _sudo systemctl disable "$STACK_UNIT_NAME" 2>/dev/null || true
+        # The unit runs as root and owns the stack in root's store. Wipe that
+        # store before the unit file is removed, while the check still holds;
+        # the direct `down -v` below covers a pre-migration rootless stack.
+        _sudo podman-compose --env-file "$REPO/.env" -f "$COMPOSE" down -v 2>&1 || true
         if _sudo rm -f "$STACK_UNIT_PATH"; then
             info "Stack unit removed."
         else
