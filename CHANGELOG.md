@@ -8,6 +8,14 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [11.2.1]
+- **Settings → Wake up device: the button no longer stays on "Sleep" after
+  the laptop suspends.** The section now re-reads the laptop's state every
+  15 seconds while it is on screen (and drops the last answer if a read
+  fails, showing Retry instead of a stale state), so a laptop that suspends
+  while the screen is open flips the button to "Wake up" 60–75 seconds after
+  its last heartbeat instead of offering "Sleep" indefinitely.
+
 ## [11.2.0]
 - **Settings → Wake up device: wake or sleep the laptop from the phone
   (#678).** One button that follows the laptop's reported state: **Wake up**
