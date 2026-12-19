@@ -1,7 +1,9 @@
 name: opencode-review
 
-# Automatic PR review ONLY by Hy4 Flash via the OpenCode
-# GitHub action (https://opencode.ai/docs/github/ - Pull Request Example).
+# Automatic PR review ONLY by Hy4 Flash. This pins the v1 OpenCode CLI
+# directly (https://opencode.ai/docs/github/ - Pull Request Example) because
+# v2 dropped `opencode github` and the upstream action installs the latest
+# CLI, which broke the job.
 # Trigger is pull_request only: no /oc comment commands, no issue triage,
 # no schedules. Review-only: contents:read so it cannot push code; it posts
 # findings as PR comments.
@@ -38,17 +40,36 @@ jobs:
         with:
           persist-credentials: false
 
+      # opencode v2 (2.6.x) dropped `opencode github run`, and the upstream
+      # anomalyco/opencode/github action installs whatever the installer
+      # currently serves (now v2), so every review job failed with
+      # `Unexpected positional argument: "run"` without reviewing anything.
+      # Pin the last v1 CLI and run its `github run` directly with the same
+      # env contract the action used. Drop the pin only when v2 grows an
+      # equivalent GitHub agent.
+      - name: Cache opencode
+        uses: actions/cache@v4
+        with:
+          path: ~/.opencode/bin
+          key: opencode-${{ runner.os }}-${{ runner.arch }}-v1.19.6
+
+      - name: Install opencode (pinned v1)
+        run: |
+          if [ ! -x "$HOME/.opencode/bin/opencode" ]; then
+            curl -fsSL https://opencode.ai/install | bash -s -- --version 1.19.6 --no-modify-path
+          fi
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+
       - name: Run OpenCode review
-        uses: anomalyco/opencode/github@733b2c627e5aec39cb33cc22373bdce33053ef2c # v1.19.0
+        run: opencode github run
         env:
           OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          model: opencode-go/hy4-flash
-          use_github_token: true
-          prompt: |
+          MODEL: opencode-go/hy4-flash
+          PROMPT: |
             Review this pull request for behaviour-level problems, including
             docs that would make an operator run the wrong command or believe
             a false claim, and post them as a PR comment. Do not modify code,
             push commits, or create branches or PRs. If there are none, say so
             once and stop.
+          USE_GITHUB_TOKEN: true
