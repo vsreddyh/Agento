@@ -100,13 +100,19 @@ log() {
 # checkout's. `podman pod rm -f` removes the whole pod, and the compose
 # project name defaults to the dir basename, so every checkout on the host
 # shares `pod_docker`: the one verified container that led us here is not
-# enough. Any unverifiable member means hands off.
+# enough. Fails CLOSED: the gate guards a destructive removal, so a failed
+# or empty listing (dead socket, sudo failure, nothing to enumerate) is a
+# refusal, not a pass. Any unverifiable member means hands off.
 pod_all_ours() {
-    local pod="$1" member
+    local pod="$1" member members
+    if ! members="$(podman_or_sudo ps -a --filter "pod=${pod}" --format '{{.Names}}' 2>/dev/null)"; then
+        return 1
+    fi
+    [[ -n "$members" ]] || return 1
     while IFS= read -r member; do
         [[ -z "$member" ]] && continue
         container_is_ours "$member" || return 1
-    done < <(podman_or_sudo ps -a --filter "pod=${pod}" --format '{{.Names}}' 2>/dev/null || true)
+    done <<<"$members"
     return 0
 }
 
@@ -257,6 +263,37 @@ any_live() {
     return 1
 }
 
+# verified_live <service> — a running, verified container whose process
+# actually answers an exec probe. any_live/peer_live read the record only,
+# and a #644 zombie also reads "running"; anything that decides the stack
+# is genuinely back (or that a heal marker may be cleared) must use this.
+verified_live() {
+    local svc="$1" name
+    name="$(compose_container_for "$svc")"
+    [[ -n "$name" ]] || return 1
+    [[ "$(inspect_field "$name" '{{.State.Running}}')" == "true" ]] || return 1
+    podman_or_sudo exec "$name" true >/dev/null 2>&1
+}
+
+# all_verified_live — every long-running service is verified live: the
+# proof a whole-project `up -d` actually restored the stack.
+all_verified_live() {
+    local svc
+    for svc in $SERVICES; do
+        verified_live "$svc" || return 1
+    done
+    return 0
+}
+
+# any_verified_live — at least one long-running service is verified live.
+any_verified_live() {
+    local svc
+    for svc in $SERVICES; do
+        verified_live "$svc" && return 0
+    done
+    return 1
+}
+
 # has_unverifiable_container <service> — a same-service container exists
 # that ownership verification rejects: another checkout's record, or an
 # unrecognizable one. Only consulted when compose_container_for found
@@ -401,15 +438,25 @@ check() {
         # whole project here until it succeeds (or the operator stops the
         # stack, which clears the marker).
         if [[ -f "$HEAL_FILE" ]]; then
-            if any_live; then
+            if any_verified_live; then
+                # The stack is genuinely back (e.g. an operator started it):
+                # the marker's intent is satisfied. A record-only "running"
+                # zombie does NOT count — the per-service pass above retries
+                # that, and the marker must stay for the whole-project retry.
                 rm -f "$HEAL_FILE"
-            elif podman_compose -f "$COMPOSE" up -d >>"$LOG_FILE" 2>&1; then
-                rm -f "$HEAL_FILE"
-                rc=0
-                log "pending heal: project up -d succeeded — stack restored"
-            else
-                rc=1
-                log "pending heal: project up -d FAILED — will retry next minute"
+            elif ! any_live; then
+                # The pod is gone (the heal removed it) and nothing is up:
+                # retry the whole project, and require proof — `up -d`
+                # exiting 0 is not proof (a no-op on a stale record is the
+                # incident's false success).
+                if podman_compose -f "$COMPOSE" up -d >>"$LOG_FILE" 2>&1 && all_verified_live; then
+                    rm -f "$HEAL_FILE"
+                    rc=0
+                    log "pending heal: project up -d restored the stack (all services verified live)"
+                else
+                    rc=1
+                    log "pending heal: project up -d did not restore the stack — will retry next minute"
+                fi
             fi
         fi
         prev="$(cat "$STATE_FILE" 2>/dev/null || true)"
