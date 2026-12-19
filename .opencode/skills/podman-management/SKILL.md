@@ -28,9 +28,13 @@ Services: `health-api` (8001) · `proxy` (8080, app URL) · `retention`
 
 ```bash
 scripts/hermes.sh status
-podman-compose --env-file .env -f docker/docker-compose.yml logs --tail 50 health-api
+sudo podman-compose --env-file .env -f docker/docker-compose.yml logs --tail 50 health-api
 scripts/retention.sh --dry-run  # safe; real run deletes data
 ```
+
+The stack systemd unit runs as root and owns the stack in root's podman
+store, so `status`, `ps` and logs for the unit-owned stack need `sudo` (a
+plain `podman-compose` reads the caller's rootless store, which is empty).
 
 Retention is a no-op for health-check and cookbook (both fully permanent —
 health-check has no prune tool and no TTL; cookbook the same). Miser-money

@@ -47,7 +47,7 @@ Usage: $(basename "$0") <command>
 Commands:
   init       Build images, seed the root .env, set up host tools (curl, podman, python, cron), install the Gmail MCP server, retention cron, sysmon sampler, container watchdog and the stack systemd unit
   start      Start the whole container stack (health-api, proxy, wol-relay, retention) through the systemd unit (a full down+up when the unit is active; NO_BUILD=1 skips the build)
-  stop       Stop the container stack (through the systemd unit when installed)
+  stop       Stop the container stack (through the systemd unit when active; direct podman-compose down otherwise)
   restart    Rebuild and restart the stack (through the systemd unit: down then up --build --force-recreate, new container IPs; up --build --force-recreate when not installed)
   status     Show all service states
   clean      Wipe run state, containers, cron and the stack unit. Destructive.
@@ -424,16 +424,18 @@ cmd_restart() {
 # STATUS
 # ────────────────────────────────────────────────────────────
 cmd_status() {
+    local logs_cmd="podman-compose"
     echo "Stack Status (podman stack)" && echo ""
     if systemd_available && stack_unit_installed; then
         # The unit runs as root and owns the stack in root's store; the
         # caller's rootless store may hold stale containers or nothing.
         _sudo podman-compose --env-file "$REPO/.env" -f "$COMPOSE" ps
+        logs_cmd="sudo podman-compose"
     else
         podman_compose -f "$COMPOSE" ps
     fi
     echo ""
-    echo "Logs (from repo root): podman-compose --env-file .env -f docker/docker-compose.yml logs -f <service>"
+    echo "Logs (from repo root): $logs_cmd --env-file .env -f docker/docker-compose.yml logs -f <service>"
 }
 
 # ────────────────────────────────────────────────────────────
