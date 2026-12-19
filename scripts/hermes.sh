@@ -374,18 +374,31 @@ cmd_start() {
 }
 
 cmd_stop() {
+    local stop_ok=1
     if systemd_available && stack_unit_installed && systemctl is-active --quiet "$STACK_UNIT_NAME"; then
         # ExecStop runs `podman-compose down`; the unit's KillMode then takes
         # the cgroup (containers and conmon) with it.
-        _sudo systemctl stop "$STACK_UNIT_NAME" 2>&1 | sed 's/^/  /' || warn "systemctl stop failed."
+        if ! _sudo systemctl stop "$STACK_UNIT_NAME" 2>&1 | sed 's/^/  /'; then
+            warn "systemctl stop failed."
+            stop_ok=0
+        fi
     else
         # An inactive unit has nothing for `systemctl stop` to run: ExecStop is
         # skipped and it exits 0, so the stack (directly started, or adopted by
         # the watchdog) would keep serving behind a claimed stop. Stop it
-        # directly instead.
-        podman_compose -f "$COMPOSE" down 2>&1 || warn "podman-compose down failed."
+        # directly instead — both stores when the unit is installed, since the
+        # unit owns root's store while a pre-migration stack can still be in
+        # the caller's rootless store.
+        if systemd_available && stack_unit_installed; then
+            _sudo podman-compose --env-file "$REPO/.env" -f "$COMPOSE" down 2>&1 \
+                || { warn "sudo podman-compose down failed."; stop_ok=0; }
+        fi
+        podman_compose -f "$COMPOSE" down 2>&1 \
+            || { warn "podman-compose down failed."; stop_ok=0; }
     fi
-    rm -f "$RUN_DIR/container-watchdog.heal-pending"
+    if [[ "$stop_ok" == "1" ]]; then
+        rm -f "$RUN_DIR/container-watchdog.heal-pending"
+    fi
 
     # Best-effort: some previous setups still have a hermes-gateway systemd unit.
     if systemctl --user is-active hermes-gateway &>/dev/null 2>&1; then
@@ -394,7 +407,12 @@ cmd_stop() {
     fi
 
     echo ""
-    info "All services stopped."
+    if [[ "$stop_ok" == "1" ]]; then
+        info "All services stopped."
+    else
+        error "Some stops failed — the stack may still be running."
+        exit 1
+    fi
 }
 
 cmd_restart() {
@@ -426,9 +444,13 @@ cmd_restart() {
 cmd_status() {
     local logs_cmd="podman-compose"
     echo "Stack Status (podman stack)" && echo ""
-    if systemd_available && stack_unit_installed; then
-        # The unit runs as root and owns the stack in root's store; the
-        # caller's rootless store may hold stale containers or nothing.
+    # Probe which store holds this checkout's containers: the unit owns root's
+    # store once adopted, but a pre-migration stack can still be in the
+    # caller's rootless store, and hosts without the unit are rootless always.
+    # Fall back to the socket store when the stack is down.
+    _podman_probe_store health-api proxy wol-relay retention || true
+    _podman_pick_store
+    if [[ "$_PODMAN_STORE" == "sudo" ]]; then
         _sudo podman-compose --env-file "$REPO/.env" -f "$COMPOSE" ps
         logs_cmd="sudo podman-compose"
     else

@@ -28,13 +28,17 @@ Services: `health-api` (8001) · `proxy` (8080, app URL) · `retention`
 
 ```bash
 scripts/hermes.sh status
-sudo podman-compose --env-file .env -f docker/docker-compose.yml logs --tail 50 health-api
+podman-compose --env-file .env -f docker/docker-compose.yml logs --tail 50 health-api  # prefix sudo when the stack unit is installed (root's store)
 scripts/retention.sh --dry-run  # safe; real run deletes data
 ```
 
-The stack systemd unit runs as root and owns the stack in root's podman
-store, so `status`, `ps` and logs for the unit-owned stack need `sudo` (a
-plain `podman-compose` reads the caller's rootless store, which is empty).
+When the stack unit is installed (`/etc/systemd/system/podman-compose@.service`,
+written by `hermes.sh init`), it runs as root and owns the stack in root's
+podman store, so logs and raw `ps`/`podman-compose` reads need `sudo` (a plain
+`podman-compose` reads the caller's rootless store, which is empty). When
+`init` skipped the unit (no systemd / no root), the stack is the caller's
+rootless store and plain `podman-compose` works. `scripts/hermes.sh status`
+probes both stores and prints the right command either way.
 
 Retention is a no-op for health-check and cookbook (both fully permanent —
 health-check has no prune tool and no TTL; cookbook the same). Miser-money
