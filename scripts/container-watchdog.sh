@@ -475,6 +475,8 @@ check() {
         if [[ "$prev" != "$cur" && (-n "$prev" || "$cur" == "down") ]]; then
             if [[ "$cur" == "up" ]]; then
                 log "stack live again — resuming checks"
+            elif [[ -f "$HEAL_FILE" ]]; then
+                log "no live services yet — pending heal keeps retrying the whole project"
             elif _podman_store_alive; then
                 log "no live services — leaving the stack alone until one returns"
             else
