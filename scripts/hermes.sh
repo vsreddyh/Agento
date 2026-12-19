@@ -23,6 +23,12 @@ REPO="$(cd "$(dirname "$0")/.." && pwd)"
 SCRIPTS_DIR="$(cd "$(dirname "$0")" && pwd)"
 RUN_DIR="$REPO/run"
 COMPOSE="$REPO/docker/docker-compose.yml"
+# The systemd unit that owns the stack (scripts/podman-compose@.service,
+# installed by init): its persistent cgroup keeps conmon alive independently
+# of whatever shell started the stack. The instance name is the compose
+# project, which defaults to the compose dir basename (`docker`).
+STACK_UNIT_NAME="podman-compose@docker.service"
+STACK_UNIT_PATH="/etc/systemd/system/podman-compose@.service"
 
 # shellcheck source=scripts/lib/common.sh
 . "$REPO/scripts/lib/common.sh"
@@ -39,12 +45,12 @@ usage() {
 Usage: $(basename "$0") <command>
 
 Commands:
-  init       Build images, seed the root .env, set up host tools (curl, podman, python, cron), install the Gmail MCP server, retention cron, sysmon sampler and container watchdog
-  start      Start the whole container stack (health-api, proxy, wol-relay, retention)
-  stop       Stop the container stack
-  restart    Recreate containers in place (up --build --force-recreate)
+  init       Build images, seed the root .env, set up host tools (curl, podman, python, cron), install the Gmail MCP server, retention cron, sysmon sampler, container watchdog and the stack systemd unit
+  start      Start the whole container stack (health-api, proxy, wol-relay, retention) through the systemd unit (a full down+up when the unit is active; NO_BUILD=1 skips the build)
+  stop       Stop the container stack (through the systemd unit when active; direct podman-compose down otherwise)
+  restart    Rebuild and restart the stack (through the systemd unit: down then up --build --force-recreate, new container IPs; up --build --force-recreate when not installed)
   status     Show all service states
-  clean      Wipe run state, containers and cron. Destructive.
+  clean      Wipe run state, containers, cron and the stack unit. Destructive.
 EOF
 }
 
@@ -217,6 +223,50 @@ ensure_cron() {
 }
 
 # ────────────────────────────────────────────────────────────
+# SYSTEMD STACK UNIT
+# ────────────────────────────────────────────────────────────
+# Podman is daemonless: conmon, which enforces restart policies, is a child
+# of the shell that launched compose and inherits its cgroup. A stack started
+# from an agent/T3 session lived in that session's scope, and session
+# teardown SIGKILLed conmon with it (stale `Up` record, 502 for hours).
+# Running the stack from a real systemd unit keeps it in a persistent
+# /system.slice cgroup instead; start/stop/restart route through it when it is
+# installed and fall back to direct podman-compose otherwise.
+systemd_available() {
+    command -v systemctl >/dev/null 2>&1 && [[ -d /run/systemd/system ]]
+}
+
+stack_unit_installed() {
+    [[ -f "$STACK_UNIT_PATH" ]]
+}
+
+# install_stack_unit — render scripts/podman-compose@.service with this
+# checkout's path and install it. Best-effort: init still succeeds when the
+# host has no systemd or the caller cannot write /etc/systemd/system. The
+# direct podman-compose path keeps working in that case, it just does not fix
+# the cgroup inheritance.
+install_stack_unit() {
+    if ! systemd_available; then
+        warn "systemd not running here — skipping the stack unit (podman-compose runs directly)."
+        return 0
+    fi
+    local rendered
+    if [[ ! -f "$SCRIPTS_DIR/podman-compose@.service" ]]; then
+        warn "scripts/podman-compose@.service is missing — skipping the stack unit."
+        return 0
+    fi
+    rendered="$(<"$SCRIPTS_DIR/podman-compose@.service")"
+    rendered="${rendered//__REPO__/$REPO}"
+    if printf '%s\n' "$rendered" | _sudo tee "$STACK_UNIT_PATH" >/dev/null \
+        && _sudo chmod 0644 "$STACK_UNIT_PATH"; then
+        _sudo systemctl daemon-reload 2>&1 | sed 's/^/  /' || warn "systemctl daemon-reload failed."
+        info "Installed $STACK_UNIT_NAME ($STACK_UNIT_PATH)."
+    else
+        warn "Could not install $STACK_UNIT_PATH (need root) — stack commands stay direct podman-compose."
+    fi
+}
+
+# ────────────────────────────────────────────────────────────
 # INIT
 # ────────────────────────────────────────────────────────────
 cmd_init() {
@@ -259,6 +309,7 @@ cmd_init() {
     install_retention_cron
     bash "$SCRIPTS_DIR/sysmon.sh" install || true
     bash "$SCRIPTS_DIR/container-watchdog.sh" install || true
+    install_stack_unit
 
     echo
     info "Initialization complete."
@@ -288,7 +339,27 @@ cmd_start() {
     # through two restarts.
     #
     # Skipped when NO_BUILD=1, where nothing was built and there is nothing to roll.
-    if [[ "${NO_BUILD:-${PI_NO_BUILD:-${HERMES_NO_BUILD:-0}}}" == "1" ]]; then
+    local no_build
+    no_build="${NO_BUILD:-${PI_NO_BUILD:-${HERMES_NO_BUILD:-0}}}"
+    if systemd_available && stack_unit_installed; then
+        # The unit runs the same `up` (scripts/stack-unit.sh) from its own
+        # persistent cgroup. restart, not start: an active unit would make
+        # start a no-op and skip the build/force-recreate; on an inactive unit
+        # restart simply starts it. NO_BUILD reaches the unit through
+        # run/stack-env (its EnvironmentFile), not this shell's environment.
+        if [[ "$no_build" == "1" ]]; then
+            printf 'NO_BUILD=1\n' >"$RUN_DIR/stack-env"
+        else
+            rm -f "$RUN_DIR/stack-env"
+        fi
+        _sudo systemctl restart "$STACK_UNIT_NAME" 2>&1 | sed 's/^/  /' \
+            || { error "systemctl restart $STACK_UNIT_NAME failed."; exit 1; }
+        if [[ "$no_build" != "1" ]]; then
+            # The unit runs as root, so the images it builds live in root's
+            # store; prune that store, not the caller's.
+            _sudo podman image prune -f 2>&1 | sed 's/^/  /' || true
+        fi
+    elif [[ "$no_build" == "1" ]]; then
         podman_compose -f "$COMPOSE" up -d 2>&1 || { error "podman-compose up failed."; exit 1; }
     else
         podman_compose -f "$COMPOSE" up -d --build --force-recreate 2>&1 || { error "podman-compose up failed."; exit 1; }
@@ -303,8 +374,31 @@ cmd_start() {
 }
 
 cmd_stop() {
-    podman_compose -f "$COMPOSE" down 2>&1 || warn "podman-compose down failed."
-    rm -f "$RUN_DIR/container-watchdog.heal-pending"
+    local stop_ok=1
+    if systemd_available && stack_unit_installed && systemctl is-active --quiet "$STACK_UNIT_NAME"; then
+        # ExecStop runs `podman-compose down`; the unit's KillMode then takes
+        # the cgroup (containers and conmon) with it.
+        if ! _sudo systemctl stop "$STACK_UNIT_NAME" 2>&1 | sed 's/^/  /'; then
+            warn "systemctl stop failed."
+            stop_ok=0
+        fi
+    else
+        # An inactive unit has nothing for `systemctl stop` to run: ExecStop is
+        # skipped and it exits 0, so the stack (directly started, or adopted by
+        # the watchdog) would keep serving behind a claimed stop. Stop it
+        # directly instead — both stores when the unit is installed, since the
+        # unit owns root's store while a pre-migration stack can still be in
+        # the caller's rootless store.
+        if systemd_available && stack_unit_installed; then
+            _sudo podman-compose --env-file "$REPO/.env" -f "$COMPOSE" down 2>&1 \
+                || { warn "sudo podman-compose down failed."; stop_ok=0; }
+        fi
+        podman_compose -f "$COMPOSE" down 2>&1 \
+            || { warn "podman-compose down failed."; stop_ok=0; }
+    fi
+    if [[ "$stop_ok" == "1" ]]; then
+        rm -f "$RUN_DIR/container-watchdog.heal-pending"
+    fi
 
     # Best-effort: some previous setups still have a hermes-gateway systemd unit.
     if systemctl --user is-active hermes-gateway &>/dev/null 2>&1; then
@@ -313,16 +407,30 @@ cmd_stop() {
     fi
 
     echo ""
-    info "All services stopped."
+    if [[ "$stop_ok" == "1" ]]; then
+        info "All services stopped."
+    else
+        error "Some stops failed — the stack may still be running."
+        exit 1
+    fi
 }
 
 cmd_restart() {
-    # Rebuild for changed files (`--build` only rebuilds layers whose COPY/requirements
-    # changed), and recreate unconditionally: see the --force-recreate note in cmd_start.
-    # A rebuild that leaves the old container running is not a restart.
+    # A stale NO_BUILD from an earlier start must not skip this rebuild.
+    rm -f "$RUN_DIR/stack-env"
     echo "=== Restarting (rebuild with cache) ==="
     info "Rebuilding changed layers..."
-    podman_compose -f "$COMPOSE" up -d --build --force-recreate 2>&1 || { error "podman-compose up failed."; exit 1; }
+    if systemd_available && stack_unit_installed; then
+        # restart runs the unit's ExecStop (down) then ExecStart
+        # (up --build --force-recreate), all inside its persistent cgroup.
+        _sudo systemctl restart "$STACK_UNIT_NAME" 2>&1 | sed 's/^/  /' \
+            || { error "systemctl restart $STACK_UNIT_NAME failed."; exit 1; }
+    else
+        # Rebuild for changed files (`--build` only rebuilds layers whose COPY/requirements
+        # changed), and recreate unconditionally: see the --force-recreate note in cmd_start.
+        # A rebuild that leaves the old container running is not a restart.
+        podman_compose -f "$COMPOSE" up -d --build --force-recreate 2>&1 || { error "podman-compose up failed."; exit 1; }
+    fi
     # `start` prunes dangling images, `restart` does not
     info "Running data retention ..."
     bash "$SCRIPTS_DIR/retention.sh" run 2>&1 | sed 's/^/  /' || true
@@ -334,10 +442,22 @@ cmd_restart() {
 # STATUS
 # ────────────────────────────────────────────────────────────
 cmd_status() {
+    local logs_cmd="podman-compose"
     echo "Stack Status (podman stack)" && echo ""
-    podman_compose -f "$COMPOSE" ps
+    # Probe which store holds this checkout's containers: the unit owns root's
+    # store once adopted, but a pre-migration stack can still be in the
+    # caller's rootless store, and hosts without the unit are rootless always.
+    # Fall back to the socket store when the stack is down.
+    _podman_probe_store health-api proxy wol-relay retention || true
+    _podman_pick_store
+    if [[ "$_PODMAN_STORE" == "sudo" ]]; then
+        _sudo podman-compose --env-file "$REPO/.env" -f "$COMPOSE" ps
+        logs_cmd="sudo podman-compose"
+    else
+        podman_compose -f "$COMPOSE" ps
+    fi
     echo ""
-    echo "Logs (from repo root): podman-compose --env-file .env -f docker/docker-compose.yml logs -f <service>"
+    echo "Logs (from repo root): $logs_cmd --env-file .env -f docker/docker-compose.yml logs -f <service>"
 }
 
 # ────────────────────────────────────────────────────────────
@@ -346,6 +466,7 @@ cmd_status() {
 cmd_clean() {
     echo -e "${RED}This wipes:${NC}"
     echo "  - the retention cron entry, the every-minute sysmon sampler and the container watchdog"
+    echo "  - the stack systemd unit (podman-compose@docker.service)"
     echo "  - container volumes and containers"
     echo "  - run/ (logs and sampled metrics)"
     echo -e "${RED}Remote MongoDB is NOT touched, and no tracked file is deleted.${NC}"
@@ -353,6 +474,21 @@ cmd_clean() {
     if [[ "$answer" != "yes" ]]; then
         warn "Clean aborted."
         exit 0
+    fi
+
+    if systemd_available && stack_unit_installed; then
+        _sudo systemctl stop "$STACK_UNIT_NAME" 2>/dev/null || true
+        _sudo systemctl disable "$STACK_UNIT_NAME" 2>/dev/null || true
+        # The unit runs as root and owns the stack in root's store. Wipe that
+        # store before the unit file is removed, while the check still holds;
+        # the direct `down -v` below covers a pre-migration rootless stack.
+        _sudo podman-compose --env-file "$REPO/.env" -f "$COMPOSE" down -v 2>&1 || true
+        if _sudo rm -f "$STACK_UNIT_PATH"; then
+            info "Stack unit removed."
+        else
+            warn "Could not remove $STACK_UNIT_PATH — remove it by hand."
+        fi
+        _sudo systemctl daemon-reload 2>/dev/null || true
     fi
 
     podman_compose -f "$COMPOSE" down -v 2>&1 || true
