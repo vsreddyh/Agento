@@ -96,6 +96,20 @@ log() {
 # Shared podman helpers (compose_container_for, inspect_field, health_of)
 # live in lib/common.sh, so the watchdog and sysmon read a container the
 # same way.
+# pod_all_ours <pod> — every container in the pod is verifiably this
+# checkout's. `podman pod rm -f` removes the whole pod, and the compose
+# project name defaults to the dir basename, so every checkout on the host
+# shares `pod_docker`: the one verified container that led us here is not
+# enough. Any unverifiable member means hands off.
+pod_all_ours() {
+    local pod="$1" member
+    while IFS= read -r member; do
+        [[ -z "$member" ]] && continue
+        container_is_ours "$member" || return 1
+    done < <(podman_or_sudo ps -a --filter "pod=${pod}" --format '{{.Names}}' 2>/dev/null || true)
+    return 0
+}
+
 # recreate <service> <container-or-empty> <reason> — drop the (possibly
 # stale) record, then let compose bring the service back. `up -d` alone
 # would keep a stale-"running" record (config unchanged), so the removal
@@ -116,21 +130,6 @@ log() {
 # no-op while the old record still exists (that false success once logged
 # "recreated" forever on a record that never changed), so the exit code is
 # not proof on its own.
-#
-# pod_all_ours <pod> — every container in the pod is verifiably this
-# checkout's. `podman pod rm -f` removes the whole pod, and the compose
-# project name defaults to the dir basename, so every checkout on the host
-# shares `pod_docker`: the one verified container that led us here is not
-# enough. Any unverifiable member means hands off.
-pod_all_ours() {
-    local pod="$1" member
-    while IFS= read -r member; do
-        [[ -z "$member" ]] && continue
-        container_is_ours "$member" || return 1
-    done < <(podman_or_sudo ps -a --filter "pod=${pod}" --format '{{.Names}}' 2>/dev/null || true)
-    return 0
-}
-
 recreate() {
     local svc="$1" name="$2" reason="$3" detail pod old_id new_id new_name rm_out
     if [[ -n "$name" ]]; then
