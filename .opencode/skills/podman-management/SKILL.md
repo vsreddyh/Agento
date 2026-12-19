@@ -28,29 +28,33 @@ Services: `health-api` (8001) · `proxy` (8080, app URL) · `retention`
 
 ```bash
 scripts/hermes.sh status
-podman-compose --env-file .env -f docker/docker-compose.yml logs --tail 50 health-api  # sudo only for a unit-owned stack (migrated into the unit); un-migrated/rootless uses plain podman-compose (see below)
+podman-compose --env-file .env -f docker/docker-compose.yml logs --tail 50 health-api  # before adding sudo, check which store holds the stack: run scripts/hermes.sh status (probes both stores and prints the right ps/logs command); sudo is needed when it is in root's store
 scripts/retention.sh --dry-run  # safe; real run deletes data
 ```
 
-Whether to prefix `sudo` depends on which podman store actually holds the
-stack, not on whether the unit file exists:
+Whether to prefix `sudo` depends on which podman store actually holds this
+checkout's containers, not on whether the unit file exists:
 
+- The stack unit (`podman-compose@docker.service`, when installed) runs as
+  root and owns the stack in root's podman store once a plain `start`/`restart`
+  has migrated it into the unit.
 - `hermes.sh init` only installs the unit file
-  (`/etc/systemd/system/podman-compose@.service`). On an existing host the
-  stack can stay in the invoking user's rootless store until it is migrated:
-  stop it first, then a plain `start`/`restart` creates it in root's store
-  inside the unit (a plain `start`/`restart` over an un-migrated rootless
-  stack collides on the published ports).
-- Unit-owned stack (unit installed and migrated via plain `start`/`restart`):
-  the unit runs as root and owns the stack in root's podman store, so logs
-  and raw `ps`/`podman-compose` reads need `sudo` (a plain `podman-compose`
-  reads the caller's empty rootless store).
-- Un-migrated stack (unit file installed but not migrated yet) and fallback
-  hosts where `init` skipped the unit (no systemd / no root): the stack is in
-  the caller's rootless store, so plain `podman-compose` works, no `sudo`.
-- `scripts/hermes.sh status` probes both stores and prints the right
-  `ps`/logs command for whichever holds the stack, so when in doubt follow
-  its hint.
+  (`/etc/systemd/system/podman-compose@.service`) and never moves an existing
+  stack: until migrated, an already-running stack stays in the store that
+  started it — root's store on a host where a root/agent session started it
+  (like this deployment), or the invoking user's rootless store where a
+  non-root user started it.
+- So do NOT infer the store from the unit file or migration state: run
+  `scripts/hermes.sh status`, which probes both stores for this checkout's
+  containers and prints the matching `ps`/logs command. Use
+  `sudo podman-compose` when root's store holds the stack (unit-owned or an
+  un-migrated root-session stack), plain `podman-compose` when the stack is in
+  the invoking user's rootless store (including hosts where `init` skipped
+  the unit).
+- Migration: a rootless stack started by another user is not visible to the
+  root unit and must be stopped first (otherwise the unit's `up` collides on
+  the published ports), then a plain `start`/`restart` creates it in root's
+  store inside the unit.
 
 Retention is a no-op for health-check and cookbook (both fully permanent —
 health-check has no prune tool and no TTL; cookbook the same). Miser-money
