@@ -28,8 +28,12 @@ TSV_DIR="$REPO/run/sysmon"
 load_root_env
 
 # Minimal log helpers when run standalone (hermes.sh defines these itself).
-command -v warn >/dev/null 2>&1 || warn() { echo -e "\033[1;33m[WARN]\033[0m  $*" >&2; }
-command -v info >/dev/null 2>&1 || info() { echo -e "\033[0;32m[INFO]\033[0m  $*" >&2; }
+# Test for a shell FUNCTION (declare -F), not for any command of that name:
+# /usr/bin/info (GNU texinfo) exists on the host, so `command -v info`
+# succeeded, the helper was never defined, and `install` paged texinfo and
+# exited 1 under `set -e` after already writing crontab.
+declare -F warn >/dev/null 2>&1 || warn() { echo -e "\033[1;33m[WARN]\033[0m  $*" >&2; }
+declare -F info >/dev/null 2>&1 || info() { echo -e "\033[0;32m[INFO]\033[0m  $*" >&2; }
 
 # ── Sample one row ─────────────────────────────────────
 sample() {
