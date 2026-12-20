@@ -122,7 +122,7 @@ cp .env.example .env && nano .env
 
 # 4. Inspect container health and logs
 ./scripts/hermes.sh status
-podman-compose --env-file .env -f docker/docker-compose.yml logs -f health-api  # from the repo root; after step 3 the stack is unit-owned in root's store, so prefix sudo (if you skipped step 3 or the stack is still rootless, hermes.sh status probes both stores and prints the right command)
+sudo podman-compose --env-file .env -f docker/docker-compose.yml logs -f health-api  # from the repo root; the stack unit owns the stack in root's store after step 3 (hermes.sh status probes both stores and prints the matching command for a rootless/un-migrated stack)
 
 # 5. Stop the stack
 ./scripts/hermes.sh stop
@@ -138,7 +138,7 @@ podman-compose --env-file .env -f docker/docker-compose.yml logs -f health-api  
 |---|---|
 | `./scripts/hermes.sh init` | Self-installs host deps (curl, podman + compose, python3, cron), builds images, creates the exports dir, sets up cron and installs the `podman-compose@docker.service` systemd unit. Container harness only — never installs the opencode CLI. |
 | `./scripts/hermes.sh start` | Starts all services through the unit (`systemctl restart podman-compose@docker.service` → `podman-compose --env-file .env -f docker/docker-compose.yml up -d --build --force-recreate`, plain `up -d` with `NO_BUILD=1` (skips the rebuild; an active unit still runs `down` then `up`); direct compose when the unit is absent), prunes dangling images in root's store through the unit, and runs retention once. |
-| `./scripts/hermes.sh stop` | Shuts down the stack (`systemctl stop podman-compose@docker.service`, i.e. `podman-compose down`, when the unit is **active**; direct `down` otherwise, including an installed-but-inactive unit, where both root's store and the caller's rootless store are stopped; a failed stop exits nonzero). |
+| `./scripts/hermes.sh stop` | Shuts down the stack (`systemctl stop podman-compose@docker.service`, i.e. `podman-compose down` in root's store, when the unit is **active**, plus a direct `down` on the caller's store for any out-of-unit stack; direct `down` otherwise, including an installed-but-inactive unit, where both root's store and the caller's rootless store are stopped; a failed stop exits nonzero). |
 | `./scripts/hermes.sh restart` | Rebuilds changed layers and recreates containers through the unit (`systemctl restart`, or direct `podman-compose ... up -d --build --force-recreate` when it is absent). |
 | `./scripts/hermes.sh status` | Displays container health and published ports: probes both stores for this checkout's containers and runs `ps` in whichever holds them (`sudo podman-compose ps` when root's store holds it — a unit-owned stack, or an un-migrated stack started from a root session; plain `podman-compose ps` when it is in the invoking user's rootless store, including hosts without the unit), so an un-migrated stack still shows. |
 | `./scripts/hermes.sh clean` | **Destructive.** Wipes containers, volumes, `run/`, the stack systemd unit, and the retention/sysmon/container-watchdog cron entries. Remote MongoDB and every tracked file are untouched. |

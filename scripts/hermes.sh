@@ -47,7 +47,7 @@ Usage: $(basename "$0") <command>
 Commands:
   init       Build images, seed the root .env, set up host tools (curl, podman, python, cron), install the Gmail MCP server, retention cron, sysmon sampler, container watchdog and the stack systemd unit
   start      Start the whole container stack (health-api, proxy, wol-relay, retention) through the systemd unit (a full down+up when the unit is active; NO_BUILD=1 skips the build)
-  stop       Stop the container stack (through the systemd unit when active; direct podman-compose down otherwise)
+  stop       Stop the container stack (through the systemd unit when active, plus a direct down on the caller's store; direct podman-compose down otherwise)
   restart    Rebuild and restart the stack (through the systemd unit: down then up --build --force-recreate, new container IPs; up --build --force-recreate when not installed)
   status     Show all service states
   clean      Wipe run state, containers, cron and the stack unit. Destructive.
@@ -376,12 +376,19 @@ cmd_start() {
 cmd_stop() {
     local stop_ok=1
     if systemd_available && stack_unit_installed && systemctl is-active --quiet "$STACK_UNIT_NAME"; then
-        # ExecStop runs `podman-compose down`; the unit's KillMode then takes
-        # the cgroup (containers and conmon) with it.
+        # ExecStop runs `podman-compose down` in root's store; the unit's
+        # KillMode then takes the cgroup (containers and conmon) with it.
+        # Still run the direct down below (whether or not systemctl
+        # succeeded): a stack outside the unit — a pre-migration rootless
+        # one, or one recreated in the caller's store by an old pending-heal
+        # retry — is invisible to ExecStop, and stopping only root's store
+        # would leave it serving behind "All services stopped."
         if ! _sudo systemctl stop "$STACK_UNIT_NAME" 2>&1 | sed 's/^/  /'; then
             warn "systemctl stop failed."
             stop_ok=0
         fi
+        podman_compose -f "$COMPOSE" down 2>&1 \
+            || { warn "podman-compose down failed."; stop_ok=0; }
     else
         # An inactive unit has nothing for `systemctl stop` to run: ExecStop is
         # skipped and it exits 0, so the stack (directly started, or adopted by

@@ -449,6 +449,23 @@ check() {
                 # retry the whole project, and require proof — `up -d`
                 # exiting 0 is not proof (a no-op on a stale record is the
                 # incident's false success).
+                #
+                # The retry must land in the same store the stack unit owns.
+                # The unit runs as root, and after the failed heal the stack
+                # is empty, so the probe above found nothing and
+                # _podman_pick_store fell back to the socket: for a non-root
+                # caller with a working rootless socket that picks the
+                # caller's store, and the retry would recreate the stack
+                # there while the unit stays active owning an empty root
+                # store — conmon back outside the unit's cgroup, and
+                # `hermes.sh stop` (which trusts the active unit) would then
+                # report success having stopped only root's store. Force
+                # root's store when the unit is installed; without it the
+                # existing socket fallback stays.
+                if [[ -f /etc/systemd/system/podman-compose@.service ]] \
+                    && command -v systemctl >/dev/null 2>&1; then
+                    _PODMAN_STORE=sudo
+                fi
                 if podman_compose -f "$COMPOSE" up -d >>"$LOG_FILE" 2>&1 && all_verified_live; then
                     rm -f "$HEAL_FILE"
                     rc=0

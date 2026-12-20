@@ -67,8 +67,10 @@ workspace/portals + workspace/portfolio-resume stay on disk, orphaned (retired s
   `start`/`restart` go through the `podman-compose@docker.service` systemd
   unit once `init` has installed it (`scripts/podman-compose@.service` →
   `/etc/systemd/system/podman-compose@.service`, removed by `clean`); `stop`
-  uses the unit only while it is active, and otherwise stops directly with
-  `podman-compose down` on both stores (root's and the caller's rootless one).
+  uses the unit while it is active (root's store) plus a direct
+  `podman-compose down` on the caller's store, and otherwise stops directly
+  with `podman-compose down` on both stores (root's and the caller's rootless
+  one).
   The unit keeps the stack's conmon in a persistent `/system.slice/` cgroup
   instead of the invoking agent session's scope; without systemd or the unit
   all three fall back to direct `podman-compose`. The unit runs as root, so
