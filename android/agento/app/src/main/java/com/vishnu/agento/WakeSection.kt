@@ -36,23 +36,70 @@ internal fun WakeSection() {
     val scope = rememberCoroutineScope()
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<DeviceStatus?>(null) }
-    var error by remember { mutableStateOf("") }
+    // Read and command failures are separate slots: a periodic read must not
+    // wipe a failed Sleep/Wake message, nor a command clear a read error.
+    var readError by remember { mutableStateOf("") }
+    var commandError by remember { mutableStateOf("") }
     var note by remember { mutableStateOf("") }
+    // The active value `note` describes (set when a command finishes). A
+    // later periodic read that observes the opposite state clears the note
+    // instead of leaving "Device is awake." under a "Wake up" button after
+    // the laptop suspends on its own. Null while a command is still queued.
+    var noteActive by remember { mutableStateOf<Boolean?>(null) }
 
     suspend fun refresh() {
-        loading = true
-        DeviceApi(context).status().fold(
-            onSuccess = {
-                status = it
-                error = ""
-            },
-            onFailure = { error = it.message ?: "Could not read the device state" },
-        )
-        loading = false
+        // One read at a time: the periodic loop, Retry, and the post-command
+        // refresh must not race, or a slow stale answer overwrites a fresh one.
+        if (refreshing) return
+        refreshing = true
+        try {
+            val wasNull = status == null
+            if (wasNull) loading = true
+            DeviceApi(context).status().fold(
+                onSuccess = {
+                    status = it
+                    readError = ""
+                    // Recovering from the Retry screen: the discarded state
+                    // took its command error with it, so do not resurrect a
+                    // stale failed-command message over the fresh button.
+                    if (wasNull) commandError = ""
+                    if (noteActive != null && it.active != noteActive) {
+                        note = ""
+                        noteActive = null
+                    }
+                },
+                onFailure = {
+                    readError = it.message ?: "Could not read the device state"
+                    // A failed read is not a state: drop the last answer rather
+                    // than keep showing "Sleep" for a laptop that may since
+                    // have suspended, or a relay that is now unreachable. Never
+                    // while a command is in flight: blanking status then would
+                    // unmount the Working button mid-command and offer Retry
+                    // alongside the still-running wait.
+                    if (!busy) status = null
+                },
+            )
+        } finally {
+            refreshing = false
+            loading = false
+        }
     }
 
-    LaunchedEffect(Unit) { refresh() }
+    // Re-read while the section is on screen: the laptop can suspend (lid,
+    // idle, another client) while this screen stays composed, and a status
+    // fetched once on entry would keep offering "Sleep" for a machine that
+    // is already asleep. The relay forgets a heartbeat after 60s and this
+    // loop reads every 15s, so the button flips to "Wake up" 60-75s after
+    // the last heartbeat. Suspended ticks while busy: the command path
+    // already polls every 5s in waitForState.
+    LaunchedEffect(Unit) {
+        while (true) {
+            if (!busy) refresh()
+            delay(15_000)
+        }
+    }
 
     // The relay calls the laptop active while a heartbeat arrived within 60s,
     // and the agent beats once per ~20s poll cycle. A command therefore shows
@@ -72,9 +119,11 @@ internal fun WakeSection() {
         subtitle = "Queues a wake for the ESP32 on the home LAN, or suspends the laptop so it " +
             "can be woken later. The laptop must have its wired adapter plugged in.",
     ) {
-        if (error.isNotEmpty()) ErrorCard(raw = error)
-
         val current = status
+        // On the Retry screen the read failure is what emptied the screen,
+        // so it wins over any older failed-command message.
+        val shownError = if (current == null) readError else commandError.ifEmpty { readError }
+        if (shownError.isNotEmpty()) ErrorCard(raw = shownError)
         if (current == null) {
             if (loading) {
                 HintLine("Checking the device…")
@@ -97,6 +146,8 @@ internal fun WakeSection() {
                     if (busy) return@MiuixButton
                     busy = true
                     note = ""
+                    noteActive = null
+                    commandError = ""
                     val sleeping = current.active
                     scope.launch {
                         val result = if (sleeping) {
@@ -108,18 +159,22 @@ internal fun WakeSection() {
                             onSuccess = {
                                 note = (if (sleeping) "Sleep queued; " else "Wake queued; ") +
                                     "waiting for the laptop (up to ~90s)…"
-                                error = ""
+                                commandError = ""
                             },
-                            onFailure = { error = it.message ?: "Command failed" },
+                            onFailure = { commandError = it.message ?: "Command failed" },
                         )
                         if (result.isSuccess) {
                             val changed = waitForState(expected = !sleeping)
                             if (changed != null) {
                                 status = changed
                                 note = if (changed.active) "Device is awake." else "Device is asleep."
+                                noteActive = changed.active
                             } else {
                                 note = "No change yet. The laptop reports within about a " +
                                     "minute and a half; retry if it stays the same."
+                                // Describes the still-unchanged state: a later
+                                // read that sees the flip clears the note.
+                                noteActive = sleeping
                                 refresh()
                             }
                         }
