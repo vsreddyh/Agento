@@ -160,8 +160,13 @@ recreate() {
                 log "$svc ($name): pod $pod holds containers that are not verifiably this checkout's — leaving the pod alone"
                 return 0
             fi
+            # Two lines: the service, then the store the pod was found in.
+            # If `up -d` below fails, check() retries in that same store
+            # instead of letting the empty-stack socket fallback relocate
+            # the stack (a pre-migration rootless stack must not move into
+            # root's store just because the unit file exists).
             mkdir -p "$RUN_DIR"
-            printf '%s\n' "$svc" >"$HEAL_FILE"
+            printf '%s\n%s\n' "$svc" "$_PODMAN_STORE" >"$HEAL_FILE"
             if ! podman_or_sudo pod rm -f "$pod" >>"$LOG_FILE" 2>&1; then
                 log "$svc: RECREATE FAILED — pod rm $pod failed — manual 'hermes.sh restart' needed"
                 return 1
@@ -438,6 +443,21 @@ check() {
         # whole project here until it succeeds (or the operator stops the
         # stack, which clears the marker).
         if [[ -f "$HEAL_FILE" ]]; then
+            # The marker's second line records the store that held the pod
+            # the heal removed. Pin the whole marker block (discovery,
+            # verification and the retry's `up -d`) to it: after the failed
+            # heal the stack is empty, so the probe above found nothing and
+            # the socket fallback would decide instead — for a non-root
+            # caller with a working rootless socket that is the caller's
+            # store, which would recreate a root-store stack there, or move
+            # a pre-migration rootless stack into root's store just because
+            # the unit file exists. A legacy one-line marker records no
+            # store and keeps the probe/socket decision.
+            local heal_store=""
+            heal_store="$(sed -n '2p' "$HEAL_FILE" 2>/dev/null || true)"
+            if [[ "$heal_store" == "user" || "$heal_store" == "sudo" ]]; then
+                _PODMAN_STORE="$heal_store"
+            fi
             if any_verified_live; then
                 # The stack is genuinely back (e.g. an operator started it):
                 # the marker's intent is satisfied. A record-only "running"
@@ -448,24 +468,10 @@ check() {
                 # The pod is gone (the heal removed it) and nothing is up:
                 # retry the whole project, and require proof — `up -d`
                 # exiting 0 is not proof (a no-op on a stale record is the
-                # incident's false success).
-                #
-                # The retry must land in the same store the stack unit owns.
-                # The unit runs as root, and after the failed heal the stack
-                # is empty, so the probe above found nothing and
-                # _podman_pick_store fell back to the socket: for a non-root
-                # caller with a working rootless socket that picks the
-                # caller's store, and the retry would recreate the stack
-                # there while the unit stays active owning an empty root
-                # store — conmon back outside the unit's cgroup, and
-                # `hermes.sh stop` (which trusts the active unit) would then
-                # report success having stopped only root's store. Force
-                # root's store when the unit is installed; without it the
-                # existing socket fallback stays.
-                if [[ -f /etc/systemd/system/podman-compose@.service ]] \
-                    && command -v systemctl >/dev/null 2>&1; then
-                    _PODMAN_STORE=sudo
-                fi
+                # incident's false success). The store pinned from the
+                # marker above is the one the healed pod lived in, so the
+                # retry recreates the stack there rather than in whatever
+                # the socket fallback happened to pick.
                 if podman_compose -f "$COMPOSE" up -d >>"$LOG_FILE" 2>&1 && all_verified_live; then
                     rm -f "$HEAL_FILE"
                     rc=0

@@ -257,7 +257,11 @@ install_stack_unit() {
     fi
     rendered="$(<"$SCRIPTS_DIR/podman-compose@.service")"
     rendered="${rendered//__REPO__/$REPO}"
-    if printf '%s\n' "$rendered" | _sudo tee "$STACK_UNIT_PATH" >/dev/null \
+    # Plain sudo, not _sudo: on the right side of a pipe stdin is the pipe,
+    # never a tty, so _sudo would always pick `sudo -n` and silently skip the
+    # install on a password-sudo host even with an operator present. sudo
+    # reads its password from the controlling tty, not from the data pipe.
+    if printf '%s\n' "$rendered" | sudo tee "$STACK_UNIT_PATH" >/dev/null \
         && _sudo chmod 0644 "$STACK_UNIT_PATH"; then
         _sudo systemctl daemon-reload 2>&1 | sed 's/^/  /' || warn "systemctl daemon-reload failed."
         info "Installed $STACK_UNIT_NAME ($STACK_UNIT_PATH)."
