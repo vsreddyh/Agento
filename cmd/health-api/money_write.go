@@ -210,6 +210,16 @@ func moneyLogTransaction(w http.ResponseWriter, r *http.Request) {
 		// trimmed, so it must read back trimmed.
 		date = d
 	}
+	// Same future-date rule (and key rule) as the MCP verb: an unkeyed call
+	// rejects here with the verbatim tool-prefixed text, while a keyed call
+	// goes to the store so an idempotency replay of a pre-rule row still
+	// returns that row and a genuinely new future write still fails there.
+	if strings.TrimSpace(keyRaw) == "" {
+		if err := money.CheckWriteDay(date); err != nil {
+			writeMoneyErr(w, &money.StoreError{Msg: fmt.Sprintf("log_transaction date: %s", err)})
+			return
+		}
+	}
 	// Absent counts as zero, rejected here with the MCP's exact text
 	// (handleLogTransaction pre-checks before the store, like here).
 	if amount <= 0 {
@@ -344,7 +354,10 @@ func moneyEditTransaction(w http.ResponseWriter, r *http.Request) {
 		// MCP-verbatim (handleEditTransaction wraps CheckDay with the tool
 		// name); the normalized day is what stores. Checked before the
 		// amount bound below, like the MCP (CheckDay in-handler, amount
-		// bound in the store) — a bad date beats a bad amount.
+		// bound in the store) — a bad date beats a bad amount. A future
+		// date is left to the store, the only layer that knows the stored
+		// date: resupplying it must stay valid even for a legacy
+		// future-dated row.
 		if d, derr := validate.CheckDay(*date); derr != nil {
 			writeMoneyErr(w, &money.StoreError{Msg: fmt.Sprintf("edit_transaction date: %s", derr.Error())})
 			return

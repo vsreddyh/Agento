@@ -940,6 +940,26 @@ private fun moneyTypeLabel(t: String) = when (t) {
     else -> "Expense"
 }
 
+/**
+ * Why a money row's date can't be saved, or null when it can. A new row may
+ * not be dated after [today] (IST); an edit may not *move* a row into the
+ * future either, but keeping a legacy row's own future date untouched stays
+ * valid so existing future-dated rows remain editable instead of stranded.
+ * Blank or unparseable input is not judged here: the form's "Pick a date."
+ * covers blank, and the read-only field only ever holds a picked or stored
+ * ISO date. Pure on purpose (today is passed in), so it unit-tests on the JVM.
+ */
+internal fun moneyDateProblem(
+    date: String,
+    today: java.time.LocalDate,
+    originalDate: String? = null,
+): String? {
+    val picked = runCatching { java.time.LocalDate.parse(date.trim()) }.getOrNull() ?: return null
+    val original = originalDate?.let { runCatching { java.time.LocalDate.parse(it.trim()) }.getOrNull() }
+    if (picked == original) return null
+    return if (picked.isAfter(today)) "Pick today or an earlier date." else null
+}
+
 /** Editable snapshot of one transaction row; `initial == null` is a new row. */
 private data class MoneyDraft(
     val date: String,
@@ -1000,6 +1020,10 @@ private fun MoneyTransactionDialog(
     var showDate by remember { mutableStateOf(false) }
 
     val paise = remember(amountText) { parseRupeesToPaise(amountText) }
+    // A future date is a field-level miss like a blank one: the date field
+    // turns red and the hint line says why, while Save stays disabled.
+    val today = java.time.LocalDate.now(IST)
+    val dateProblem = moneyDateProblem(date, today, initial?.date)
     // Gated on the spinner sources like the Add button: opening a sheet
     // before the account/category lists land would file under fallbacks
     // with nothing to tell in-flight apart from failed. A failed fetch is
@@ -1017,6 +1041,7 @@ private fun MoneyTransactionDialog(
             else if (type == "transfer" && sendingTo.isBlank()) "Pick where the money goes."
             else if (type == "transfer" && sendingTo == account) "Source and destination must differ."
             else if (date.isBlank()) "Pick a date."
+            else if (dateProblem != null) dateProblem
             // #664: the server rejects a missing/blank note on log and a
             // cleared note on edit. An edit that leaves the note untouched
             // omits it (see saveEdit), so a legacy untitled row is not
@@ -1084,6 +1109,7 @@ private fun MoneyTransactionDialog(
                 value = date,
                 onValueChange = {},
                 readOnly = true,
+                isError = dateProblem != null,
                 label = { Text("Date") },
                 trailingIcon = {
                     MiuixIconButton(onClick = { showDate = true }) {

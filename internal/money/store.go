@@ -446,7 +446,9 @@ func (s *Store) Balances(ctx context.Context) (bson.M, error) {
 
 // Insert validates date/amount/type/category, then writes the doc. It returns (id, created, error): created is false when idempotencyKey
 // matched an existing row — that row's id comes back and nothing is written, so
-// a retried call is a no-op instead of a second entry.
+// a retried call is a no-op instead of a second entry. A new write dated after
+// today in IST is rejected (today is allowed; the replay above still returns
+// an older future-dated row).
 //
 // A key must never be reused across distinct payloads: when the key already
 // exists, the incoming date/amount/type/category/account/sending_to are compared
@@ -515,6 +517,13 @@ func (s *Store) Insert(ctx context.Context, date string, amountPaise int64, typ,
 			}
 			return oidHex(existing["_id"]), false, nil
 		}
+	}
+	// Checked after the idempotency replay above on purpose: a retry of a row
+	// logged before this rule existed must still return that row instead of
+	// failing, while a genuinely new future-dated write is refused. Today in
+	// IST is the boundary and today itself is allowed.
+	if err := CheckWriteDay(date); err != nil {
+		return "", false, fail("log_transaction date: %s", err)
 	}
 	name := strings.TrimSpace(account)
 	if name == "" {
@@ -830,8 +839,10 @@ func (s *Store) RestoreTransaction(ctx context.Context, id string) (bson.M, erro
 // type/category, resolved accounts, transfer rules, real calendar
 // dates. A type/account/amount move changes the row; derived balances follow,
 // so a move can never half-land — there is no second write to fail. A date
-// change just moves the row's date — unflagged rows never expire, so any past date
-// stays put. Note is truncated like a write. Moving a leg TO an archived
+// change just moves the row's date, and moving it after today in IST is
+// rejected (today is allowed) while resupplying the stored date stays a no-op
+// even for a legacy future-dated row; unflagged rows never expire, so any past
+// date stays put. Note is truncated like a write. Moving a leg TO an archived
 // account rejects, like a new log; resupplying the leg already on the row
 // does not (it is not a move, so the read-then-edit flow keeps working —
 // including converting AWAY from a transfer, where the resupplied destination
@@ -974,6 +985,12 @@ func (s *Store) EditTransaction(ctx context.Context, id string, amountPaise *int
 			return false, fail("date %q is not a real calendar date — use YYYY-MM-DD", d)
 		}
 		if d != newDate {
+			// Only a real move is gated: resupplying the stored date (the
+			// read-then-edit flow) must stay valid even when that legacy row
+			// is future-dated. Today in IST is the boundary, today allowed.
+			if err := CheckWriteDay(d); err != nil {
+				return false, fail("edit_transaction date: %s", err)
+			}
 			changed = true
 		}
 		newDate = d

@@ -1852,3 +1852,114 @@ func mustOID(t *testing.T, hex string) primitive.ObjectID {
 	}
 	return oid
 }
+
+// A new write after today in IST is rejected, while today and the past still
+// store. Relative days keep it true forever (istDayOffset lives in
+// parse_test.go).
+func TestInsertRejectsFutureDate(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	future := istDayOffset(2)
+	if _, _, err := s.Insert(ctx, future, 1000, "expense", "groceries", "Cash", "", "n", "", ""); err == nil {
+		t.Fatalf("a transaction dated %s (future) was accepted", future)
+	} else if !containsStr(err.Error(), "log_transaction date") || !containsStr(err.Error(), future) {
+		t.Fatalf("future insert error %q does not name the tool and the day", err)
+	}
+	for _, day := range []string{TodayIST(), istDayOffset(-2)} {
+		if _, _, err := s.Insert(ctx, day, 1000, "expense", "groceries", "Cash", "", "n", "", ""); err != nil {
+			t.Fatalf("transaction dated %s: %v", day, err)
+		}
+	}
+}
+
+// The future-date check sits after the idempotency replay on purpose: a retry
+// of a row logged before the rule existed (here: a row later moved into the
+// future directly, as legacy data) must return that row, not fail.
+func TestInsertIdempotentReplayOfLegacyFutureRow(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	future := istDayOffset(2)
+	id, created, err := s.Insert(ctx, istDayOffset(-2), 1000, "expense", "groceries", "Cash", "", "n", "", "legacy-key")
+	if err != nil || !created {
+		t.Fatalf("seed: created=%v err=%v", created, err)
+	}
+	if _, err := s.txns.UpdateOne(ctx, bson.M{"_id": mustOID(t, id)}, bson.M{"$set": bson.M{"date": future}}); err != nil {
+		t.Fatalf("seeding the legacy future row: %v", err)
+	}
+	got, created, err := s.Insert(ctx, future, 1000, "expense", "groceries", "Cash", "", "n", "", "legacy-key")
+	if err != nil {
+		t.Fatalf("replay of a legacy future-dated row was rejected: %v", err)
+	}
+	if created || got != id {
+		t.Fatalf("replay returned id=%s created=%v, want the original %s and created=false", got, created, id)
+	}
+}
+
+// EditTransaction gates only a real date move: a past -> future move is
+// rejected, while moving between past dates (and resupplying one) stays valid.
+func TestEditTransactionFutureDateRules(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	past := istDayOffset(-5)
+	tid, _, err := s.Insert(ctx, past, 10000, "expense", "groceries", "Cash", "", "n", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	future := istDayOffset(2)
+	if _, err := s.EditTransaction(ctx, tid, nil, nil, nil, nil, nil, &future, nil); err == nil {
+		t.Fatalf("moving a transaction to %s (future) was accepted", future)
+	} else if !containsStr(err.Error(), "edit_transaction date") || !containsStr(err.Error(), future) {
+		t.Fatalf("future move error %q does not name the tool and the day", err)
+	}
+	// The rejected move changed nothing: another past date still moves.
+	older := istDayOffset(-10)
+	changed, err := s.EditTransaction(ctx, tid, nil, nil, nil, nil, nil, &older, nil)
+	if err != nil || !changed {
+		t.Fatalf("past move: changed=%v err=%v", changed, err)
+	}
+	// Same-date resupply is a no-op success.
+	changed, err = s.EditTransaction(ctx, tid, nil, nil, nil, nil, nil, &older, nil)
+	if err != nil || changed {
+		t.Fatalf("same-date resupply: changed=%v err=%v", changed, err)
+	}
+}
+
+// A legacy future-dated row stays readable and editable: resupplying its
+// stored date or omitting the date succeeds, only a move to another future
+// date is rejected.
+func TestEditTransactionLegacyFutureRowStaysEditable(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	future := istDayOffset(2)
+	tid, _, err := s.Insert(ctx, istDayOffset(-5), 10000, "expense", "groceries", "Cash", "", "n", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.txns.UpdateOne(ctx, bson.M{"_id": mustOID(t, tid)}, bson.M{"$set": bson.M{"date": future}}); err != nil {
+		t.Fatalf("seeding the legacy future row: %v", err)
+	}
+	// Resupplying the stored date (the read-then-edit flow) is not a move.
+	same := future
+	if changed, err := s.EditTransaction(ctx, tid, nil, nil, nil, nil, nil, &same, nil); err != nil || changed {
+		t.Fatalf("resupplying the stored future date: changed=%v err=%v", changed, err)
+	}
+	// Omitting the date while changing another field is also fine.
+	note := "edited while future"
+	if changed, err := s.EditTransaction(ctx, tid, nil, nil, nil, nil, nil, nil, &note); err != nil || !changed {
+		t.Fatalf("noteless edit of a future row: changed=%v err=%v", changed, err)
+	}
+	// A move to a different future date is still rejected.
+	other := istDayOffset(3)
+	if _, err := s.EditTransaction(ctx, tid, nil, nil, nil, nil, nil, &other, nil); err == nil {
+		t.Fatalf("moving a legacy future row to %s was accepted", other)
+	}
+	// Reads are untouched by the write rule: by id and by a covering range.
+	rows, err := s.Match(ctx, map[string]any{"id": tid})
+	if err != nil || len(rows) != 1 || rows[0]["date"] != future {
+		t.Fatalf("by-id read of the future row: %v %v", rows, err)
+	}
+	qrows, total, err := s.Query(ctx, istDayOffset(1), istDayOffset(5), nil, nil, nil, 10, 0)
+	if err != nil || total != 1 || len(qrows) != 1 || qrows[0]["date"] != future {
+		t.Fatalf("range read of the future row: total=%d rows=%v err=%v", total, qrows, err)
+	}
+}

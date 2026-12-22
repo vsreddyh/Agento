@@ -104,6 +104,13 @@ func callToolFull(t *testing.T, name string, args map[string]any) (string, strin
 	return text, out.Error, res.IsError
 }
 
+// futureISTDay is comfortably after today in IST (+2, so an IST midnight tick
+// mid-test cannot turn it into today): the future-date tests stay valid
+// without a literal date that goes stale.
+func futureISTDay() string {
+	return time.Now().In(money.IST).AddDate(0, 0, 2).Format("2006-01-02")
+}
+
 func doCall(t *testing.T, name string, args map[string]any) (*mcp.CallToolResult, error) {
 	t.Helper()
 
@@ -428,6 +435,69 @@ func TestLogTransactionRejectsNonCalendarDate(t *testing.T) {
 	}
 	if !strings.Contains(errMsg, "log_transaction") {
 		t.Errorf("error %q does not name the tool", errMsg)
+	}
+}
+
+// A date after today in IST is rejected like the store rejects it, before
+// any store touch (`store` is nil here). Today itself is allowed, so only the
+// future day is exercised at this layer.
+func TestLogTransactionRejectsFutureDate(t *testing.T) {
+	day := futureISTDay()
+	_, errMsg := callTool(t, "log_transaction", map[string]any{
+		"type": "expense", "amount_paise": 10000, "account": "Cash", "date": day, "note": "t",
+	})
+	if errMsg == "" {
+		t.Fatalf("a transaction dated %s (future) was accepted", day)
+	}
+	if !strings.Contains(errMsg, "log_transaction") || !strings.Contains(errMsg, day) {
+		t.Errorf("error %q does not name the tool and the day", errMsg)
+	}
+}
+
+// A keyed log is deliberately left to the store (only it can tell a replay
+// from a new write), so it still fails there, with the same tool-prefixed text.
+func TestLogTransactionKeyedFutureDateReachesStore(t *testing.T) {
+	withTestStore(t)
+	day := futureISTDay()
+	_, errMsg := callTool(t, "log_transaction", map[string]any{
+		"type": "expense", "amount_paise": 10000, "account": "Cash", "date": day,
+		"note": "t", "idempotency_key": "future-key",
+	})
+	if errMsg == "" {
+		t.Fatalf("a keyed transaction dated %s (future) was accepted", day)
+	}
+	if !strings.Contains(errMsg, "log_transaction") || !strings.Contains(errMsg, day) {
+		t.Errorf("error %q does not name the tool and the day", errMsg)
+	}
+}
+
+// edit_transaction's future check lives in the store (the only layer that
+// knows the stored date), so this runs end to end against a test store: a move
+// to a future date is rejected while a move between past dates still works.
+func TestEditTransactionRejectsFutureDateMove(t *testing.T) {
+	withTestStore(t)
+	text, errMsg := callTool(t, "log_transaction", map[string]any{
+		"type": "expense", "amount_paise": 10000, "account": "Cash", "date": "2020-01-01", "note": "t",
+	})
+	if errMsg != "" {
+		t.Fatalf("log: %s", errMsg)
+	}
+	var logged struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(text), &logged); err != nil || logged.ID == "" {
+		t.Fatalf("log result has no id: %v (%s)", err, text)
+	}
+	day := futureISTDay()
+	_, errMsg = callTool(t, "edit_transaction", map[string]any{"id": logged.ID, "date": day})
+	if errMsg == "" {
+		t.Fatalf("moving a transaction to %s (future) was accepted", day)
+	}
+	if !strings.Contains(errMsg, "edit_transaction") || !strings.Contains(errMsg, day) {
+		t.Errorf("error %q does not name the tool and the day", errMsg)
+	}
+	if _, errMsg = callTool(t, "edit_transaction", map[string]any{"id": logged.ID, "date": "2020-02-01"}); errMsg != "" {
+		t.Fatalf("moving to a past date was rejected: %s", errMsg)
 	}
 }
 

@@ -13,9 +13,18 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
+	"agento/internal/money"
 	"agento/internal/mongo"
 )
+
+// futureISTDay is comfortably after today in IST (+2, so an IST midnight tick
+// mid-test cannot turn it into today): the future-date tests stay valid
+// without a literal date that goes stale.
+func futureISTDay() string {
+	return time.Now().In(money.IST).AddDate(0, 0, 2).Format("2006-01-02")
+}
 
 func moneyWriteMux() *http.ServeMux {
 	mux := http.NewServeMux()
@@ -361,6 +370,7 @@ func TestMoneyLogValidatesBody(t *testing.T) {
 		{"fractional amount", `{"amount_paise":10.5,"type":"expense","account":"Cash"}`},
 		{"string amount", `{"amount_paise":"100","type":"expense","account":"Cash"}`},
 		{"bad date", `{"amount_paise":100,"type":"expense","account":"Cash","date":"2026-02-30"}`},
+		{"future date", `{"amount_paise":100,"type":"expense","account":"Cash","note":"t","date":"` + futureISTDay() + `"}`},
 		{"non-string type", `{"amount_paise":100,"type":7,"account":"Cash"}`},
 		{"missing note", `{"amount_paise":100,"type":"expense","account":"Cash"}`},
 		{"blank note", `{"amount_paise":100,"type":"expense","account":"Cash","note":"   "}`},
@@ -391,6 +401,11 @@ func TestMoneyErrorTextMatchesStore(t *testing.T) {
 	if body := money("/api/money/transactions",
 		`{"amount_paise":100,"type":"expense","account":"Cash","date":"2026-02-30"}`); !strings.Contains(body, "log_transaction date: bad date") || !strings.Contains(body, "2026-02-30") {
 		t.Errorf("non-calendar date: body %s lacks MCP text", body)
+	}
+	future := futureISTDay()
+	if body := money("/api/money/transactions",
+		`{"amount_paise":100,"type":"expense","account":"Cash","note":"t","date":"`+future+`"}`); !strings.Contains(body, "log_transaction date:") || !strings.Contains(body, future) || !strings.Contains(body, "in the future") {
+		t.Errorf("future date: body %s lacks the MCP future-date text", body)
 	}
 	get := func(target string) string {
 		t.Helper()
