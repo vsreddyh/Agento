@@ -2,8 +2,9 @@
 
 Human-written release notes. The `## [x.y.z]` section for the version in
 `android/agento/VERSION` becomes the GitHub Release body (and the in-app
-updater text) — every app PR that bumps `VERSION` must add its entry here,
-or the release job fails.
+updater text) — the release PR that bumps `VERSION` must add or update its
+entry here, or the release job fails. Feature/fix/docs PRs never add a
+version section; they leave the current one intact.
 
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.

@@ -58,14 +58,18 @@ jobs:
 
       # Single source of truth: android/agento/VERSION (read by Gradle too —
       # no fallbacks anywhere, so tag, release, and APK can never disagree).
+      # VERSION changes only in a release PR (release/X.Y.Z), never in a
+      # feature/fix PR.
       # Version-only scheme: tag agento-v<version> (e.g. agento-v0.3.0), no
       # build numbers; versionCode derives from semver in Gradle. The tag is
       # the publish switch: a branch push never releases, and a tag whose
       # name disagrees with VERSION fails here instead of publishing a
-      # mislabeled build. If the bad tag was already pushed, delete it on
-      # the remote too before retagging: `git push origin
-      # :refs/tags/agento-v<version>` (a plain re-push is rejected because
-      # the remote tag still points at the old commit).
+      # mislabeled build. To recover, delete the mismatched tag locally
+      # and remotely (`git tag -d agento-v<version> 2>/dev/null || true;
+      # git push origin :refs/tags/agento-v<version>`), merge the release
+      # PR that sets VERSION, update local main (`git switch main && git
+      # pull --ff-only origin main`), then recreate and push the intended
+      # tag (`git tag agento-v<version> && git push origin agento-v<version>`).
       - name: Resolve version
         id: version
         run: |
@@ -74,7 +78,7 @@ jobs:
           RELEASE=false
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             if [ "${GITHUB_REF_NAME}" != "$TAG" ]; then
-              echo "::error::tag ${GITHUB_REF_NAME} does not match android/agento/VERSION (${TAG}) — bump VERSION and move the tag, or delete the tag"
+              echo "::error::tag ${GITHUB_REF_NAME} does not match android/agento/VERSION on this commit — the tag must match VERSION on the merged release PR commit: delete the bad tag locally and remotely (git tag -d ${GITHUB_REF_NAME} 2>/dev/null || true; git push origin :refs/tags/${GITHUB_REF_NAME}), merge the release PR that sets VERSION, update local main (git switch main && git pull --ff-only origin main), then recreate and push the intended tag (git tag agento-v<version> && git push origin agento-v<version>)"
               exit 1
             fi
             RELEASE=true
