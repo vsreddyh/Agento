@@ -240,7 +240,9 @@ internal fun HealthProfileCard(resumeTick: Int, toasts: ToastCenter) {
             )
             HintLine(
                 "Manual values are the fallback when there is no history. For activity, the " +
-                    "minimum stays the floor and your personal record the max.",
+                    "minimum stays an unconditional floor and your personal record is your best " +
+                    "observed day: the gains curve never pushes past it when the baseline is " +
+                    "below it, but a higher floor can exceed it.",
             )
 
             if (validation.isNotEmpty()) {

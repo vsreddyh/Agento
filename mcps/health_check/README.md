@@ -64,7 +64,8 @@ partial macros stay partial (lower bounds). Each target entry carries its
 `auto_maintain`/`auto_gains` are recomputed on every read from the 30-day
 history window ending on that day and never stored (maintain follows the
 30-day median/average; gains follows a logarithmic curve from the 30-day
-baseline toward the 30-day high; no history falls back to the manual
+baseline toward the 30-day high (the all-time personal record for
+activity); no history falls back to the manual
 values). Protein/fat entries expose the resolved `lo`/`hi`, fiber the
 resolved `rate`, weight the resolved `target`, and activity entries `min`
 (configured floor), `personal_record` (all-time best observed day) and
