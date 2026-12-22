@@ -231,7 +231,7 @@ Domain data is managed in MongoDB (default database: `hermes`, configurable via 
 | `hc_sleep` | Health-check / Health Sync | `day` (YYYY-MM-DD, indexed), `start` (BSON Date, sync sessions only), `minutes` (whole, 1–1440), `hash` (content dedup, unique), `createdAt` — **permanent** |
 | `hc_workouts` | Health-check / Health Sync | `day` (YYYY-MM-DD, indexed), `type` (free text, lowercased+trimmed, empty → `other` — sync falls back to `Title` when `type` is empty, max 60 runes), `minutes` (whole 1–1440), `kcal?` (absent means unknown, never stored as 0; max 100000), `hash` (content dedup, unique), `createdAt` — **permanent** |
 | `hc_weight` | Health-check | `date` (YYYY-MM-DD, unique), `kg` (float, 0 < kg <= 500), `createdAt` (set once on insert, never rewritten by re-logs) — **permanent** |
-| `hc_profile` | Health-check | The health profile singleton: exactly one document `_id: "profile"` (never per-day rows) holding `weight_goal_kg` (default 65), `protein_g` `{lo,hi}` (104/143), `fat_pct_of_cal` `{lo,hi}` (25/35), `fiber_g_per_1000_kcal` (14), `carbs_pct_of_cal` `{lo,hi}` (45/65 — stored and reserved, not evaluated yet), `active_kcal_min` (300), `workout_kcal_min` (300), `steps_min` (8000). Validation: finite numbers >= 0, `lo <= hi`, percentages 0–100, plus plausibility caps (`weight_goal_kg` <= 500, `protein_g`/`fiber_g_per_1000_kcal` <= 10000, `active_kcal_min`/`workout_kcal_min` <= 100000, `steps_min` <= 1000000) — **permanent** |
+| `hc_profile` | Health-check | The health profile singleton: exactly one document `_id: "profile"` (never per-day rows) holding `weight_goal_kg` (default 65), `protein_g` `{lo,hi}` (104/143), `fat_pct_of_cal` `{lo,hi}` (25/35), `fiber_g_per_1000_kcal` (14), `carbs_pct_of_cal` `{lo,hi}` (45/65 — stored and reserved, not evaluated yet), `active_kcal_min` (300), `workout_kcal_min` (300), `steps_min` (8000), and `modes` `{weight,protein,fat,fiber,active_kcal,workout_kcal,steps}` with each value one of `manual` (default), `auto_maintain` or `auto_gains` (no plain `auto`; `carbs_pct_of_cal` has no mode; absent/legacy `modes` reads as all manual). Validation: finite numbers >= 0, `lo <= hi`, percentages 0–100, modes one of the three accepted values, plus plausibility caps (`weight_goal_kg` <= 500, `protein_g`/`fiber_g_per_1000_kcal` <= 10000, `active_kcal_min`/`workout_kcal_min` <= 100000, `steps_min` <= 1000000) — **permanent** |
 | `cookbook_ingredients` | Cookbook | `name` (unique, case-sensitive, trimmed), `note` (≤2000 bytes, trimmed, UTF-8-safe cut), `createdAt`, `updatedAt` — **permanent** |
 | `cookbook_recipes` | Cookbook | `name` (unique, case-sensitive, trimmed), `note` (≤2000 bytes, trimmed, UTF-8-safe cut), `tags[]` (≤20 entries, ≤40 bytes each, trimmed), `createdAt`, `updatedAt` — **permanent** |
 | `cookbook_cook_log` | Cookbook (retired #600) | pre-trim rows stay in Atlas untouched; nothing reads or writes them — **permanent** |
@@ -316,18 +316,51 @@ Agento Android App ──POST /api/health/sync──► proxy (:8080 compose def
 Daily targets are server-side data, not app constants: one `hc_profile`
 singleton holds the weight goal, the protein and fat bands (grams and percent
 of calories respectively), the fiber rate (g per 1000 kcal), the reserved
-carbs band (percent of calories, stored but not evaluated yet) and the
-active-kcal, workout-kcal and steps minimums — defaults, fields and validation are in the
+carbs band (percent of calories, stored but not evaluated yet), the
+active-kcal, workout-kcal and steps minimums, and a per-target `modes` object
+(`weight`, `protein`, `fat`, `fiber`, `active_kcal`, `workout_kcal`, `steps`;
+each `manual`, `auto_maintain` or `auto_gains` — plain `auto` is invalid and
+carbs has no mode). Defaults, fields and validation are in the
 [collection table](#remote-mongodb--storage-model). The app's Settings →
 Health card edits it through `GET`/`PUT /api/health/profile` even without a
-Health Connect grant, and refetches after saving; the app no longer hardcodes
-`HEALTH_*` target constants. The health-check MCP's `daily_summary` evaluates
-the profile server-side into that day's targets, status and display strings,
-so every client sees the same numbers: missing data still reads as unknown
-(`null`), a day with only some macros logged stays a partial lower bound, and
-activity targets expose both the configured minimum and the derived all-time
-personal record. Auto-adjusting the profile from history is future work
-(#671).
+Health Connect grant, with mode selectors (Manual / Auto maintain / Auto
+gains), and refetches after saving; the app no longer hardcodes `HEALTH_*`
+target constants and never computes auto targets itself. The health-check
+MCP's `daily_summary` evaluates the profile server-side into that day's
+targets, status and display strings, so every client sees the same numbers:
+missing data still reads as unknown (`null`), a day with only some macros
+logged stays a partial lower bound, and each target entry carries its `mode`
+alongside the resolved fields (protein/fat `lo`/`hi`, fiber `rate`, weight
+`target`; activity entries `min`, `personal_record` and `target`).
+
+`manual` keeps the configured value and its existing display exactly.
+`auto_maintain` and `auto_gains` are recomputed server-side on every read
+from the 30-day history window ending on the requested day, and the resolved
+values are never stored back into the profile. `auto_maintain` follows recent
+habits: weight and activity use the 30-day median (activity clamped to at
+least the configured minimum), the protein band is centered on the 30-day
+average logged protein with a ±12% width, the fat band is centered on the
+average daily fat share ±3 percentage points (clamped 0–100), and the fiber
+rate is re-fit from 30-day totals as grams per 1000 kcal. `auto_gains`
+follows a logarithmic improvement curve: with
+`progress = ln(1 + observations) / ln(31)`, a resolved value is
+`base + (ceiling - base) * progress`, capped at the ceiling, so increments
+diminish and 30 observations reach it. For protein, fat and fiber the center
+moves from the 30-day baseline toward the 30-day high before the existing
+band widths apply; weight moves from the median toward the 30-day high;
+activity moves from `max(min, median)` toward the all-time personal record
+only when the record is above that base, and the curve never pushes past it;
+the record is the best observed day, not a ceiling on the floor, so a
+configured minimum (or 30-day median) above it wins and the target can exceed
+it. With no history both auto modes fall back to the stored manual values
+(activity to its minimum).
+
+Activity targets therefore expose the configured minimum as an unconditional
+floor and the all-time personal record as the best observed day; the gains
+curve moves from `max(min, median)` toward the record only when the record is
+above that base and never pushes past it, while a floor (or median) above the
+record wins, so `target` can exceed `personal_record`. In manual mode the
+resolved `target` equals `min`.
 
 ---
 
@@ -338,7 +371,7 @@ The custom Android app (`android/agento/`) uses ONE Server URL + Password — th
 | Route | Purpose |
 |---|---|
 | `POST /api/health/sync` | Health Connect batch upsert |
-| `GET /api/health/profile`, `PUT /api/health/profile` | The health profile singleton. `PUT` takes the profile fields directly, validates them like the MCP tool (finite numbers >= 0, `lo <= hi`, percentages 0–100, plausibility caps: weight <= 500, protein/fiber <= 10000, active/workout kcal <= 100000, steps <= 1000000) and returns `{"ok":true,"profile":{…}}`. The app's Settings → Health card edits it outside the Health Connect gate and refetches after saving |
+| `GET /api/health/profile`, `PUT /api/health/profile` | The health profile singleton. `PUT` takes the profile fields directly, validates them like the MCP tool (finite numbers >= 0, `lo <= hi`, percentages 0–100, plausibility caps: weight <= 500, protein/fiber <= 10000, active/workout kcal <= 100000, steps <= 1000000) and returns `{"ok":true,"profile":{…}}`. `modes` is optional: omitted means all manual; when present all seven keys are required, each `manual`, `auto_maintain` or `auto_gains`. The app's Settings → Health card edits it (mode selectors included) outside the Health Connect gate and refetches after saving |
 | `/api/tasks`, `/api/tasks/batch`, `/api/tasks/mutations`, `/api/tasks/changes` | Task CRUD, batch, audit log and change counter |
 | `/api/projects`, `POST /api/projects/reorder`, `POST /api/projects/move` | Project board CRUD + manual order (full-section rewrite, single-row move). health-api also runs the snooze ticker: every 30s it flips due `Paused` rows (`snoozeAt - 1m`) to `Ongoing` and clears `snoozeAt`, so the transition is server-owned and shared by every client |
 | `/api/files`, `/api/files/upload`, `/api/files/download`, `DELETE /api/files/delete?path=<relative file>` | The Files tab shelf over `exports/` (delete removes one file; folders, escapes and missing rows are named refusals) |

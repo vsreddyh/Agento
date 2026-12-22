@@ -61,7 +61,7 @@ Every public arrow goes through the proxy (`:8080`, `APP_PORT`); the published `
 |---|---|---|
 | Money | `money_transactions` | **Permanent until flagged** — unflagged rows never expire; `delete_transactions` flags (recoverable via `restore_transactions`), flagged rows TTL away 10 days after flagging |
 | Cookbook | `cookbook_*` | **Permanent** |
-| Health tracking | `hc_food_log`, `hc_days`, `hc_sleep`, `hc_workouts`, `hc_weight`, `hc_profile` (targets singleton) + Health Connect sync via `health-api` | **Permanent** — no prune, no TTL (boot refuses a non-empty frozen pre-v2 `hc_meals`; wipe or back it up first) |
+| Health tracking | `hc_food_log`, `hc_days`, `hc_sleep`, `hc_workouts`, `hc_weight`, `hc_profile` (targets + per-target modes singleton) + Health Connect sync via `health-api` | **Permanent** — no prune, no TTL (boot refuses a non-empty frozen pre-v2 `hc_meals`; wipe or back it up first) |
 | Tasks / projects | `tasks`, `projects` (+ `task_mutations`, `tasks_changes`) | Task TTL 3 days; history outlives it |
 <!-- #584 TEMP-REMOVE (∃-Mail): retention row.
 | ∃-Mail | `reports` | Read + unstarred >7d; unread and starred are never pruned |
@@ -158,7 +158,7 @@ All services read the same root `.env`, so a dev checkout just points `MONGODB_U
 1. **Agento Android App** (`android/agento/`): Reads steps, calories, sleep stages, and workout sessions from Health Connect. Syncs periodically or manually to `POST /api/health/sync` with Bearer auth (`PASSWORD`).
 2. **`health-api` Service**: Validates auth, writes sync scalars to `hc_days` (steps, active kcal) plus sleep sessions to `hc_sleep` and workouts to `hc_workouts` — the same store (and shapes) the health-check MCP writes through.
 
-Daily targets are separate from the sync and live in the server-side `hc_profile` singleton: the app's Settings → Health card edits them through `GET`/`PUT /api/health/profile` (outside the Health Connect gate) and refetches after saving, and the health-check MCP's `daily_summary` resolves them into per-day targets and status. The app no longer hardcodes target constants. Missing data stays unknown, and activity targets pair the configured minimum with the derived all-time personal record (auto-adjustment is future work, #671).
+Daily targets are separate from the sync and live in the server-side `hc_profile` singleton: the app's Settings → Health card edits them through `GET`/`PUT /api/health/profile` (outside the Health Connect gate) and refetches after saving, and the health-check MCP's `daily_summary` resolves them into per-day targets and status. The app no longer hardcodes target constants. Each target has a mode: `manual` keeps the configured value, `auto_maintain` follows 30-day statistics, and `auto_gains` follows a logarithmic improvement curve toward the 30-day high (the all-time personal record for activity). Auto targets are recomputed server-side on every read and never stored; with no history they fall back to the manual values. Missing data stays unknown, activity targets keep the configured minimum as a floor and expose the all-time personal record as the best observed day (the target can exceed it when the floor is higher), and the app only renders the server's display strings and record.
 
 > **Upgrading from Health Gateway?** Agento is a new app listing (`com.vishnu.agento`), so it installs **alongside** the old Health Gateway build — no auto-update, no settings carry-over (Android sandboxes are per-package).
 > 1. Install Agento, then re-enter the sync server URL + password by hand.
@@ -203,7 +203,7 @@ go run ./cmd/mongo aggregate money_transactions '[{"$group":{"_id":"$category","
 
 Data lifecycle is governed by the `retention` Go binary (`cmd/retention/main.go`, `scripts/retention.sh run`):
 - `money_transactions`: **Permanent until flagged** (unflagged rows never expire; `delete_transactions` flags, flagged rows TTL away 10 days after flagging).
-- `hc_food_log`, `hc_days`, `hc_sleep`, `hc_workouts`, `hc_weight`, `hc_profile`: **Permanent retention** (never expires, never pruned; the only explicit deletes are by id for food/sleep/workouts and by date for weight; `hc_days` is upserted per date, and `hc_profile` is a singleton with no delete — it is replaced whole through `update_health_profile` / `PUT /api/health/profile`).
+- `hc_food_log`, `hc_days`, `hc_sleep`, `hc_workouts`, `hc_weight`, `hc_profile`: **Permanent retention** (never expires, never pruned; the only explicit deletes are by id for food/sleep/workouts and by date for weight; `hc_days` is upserted per date, and `hc_profile` is a singleton with no delete — it is replaced whole through `update_health_profile` / `PUT /api/health/profile`, per-target `modes` included).
 - `cookbook_ingredients`, `cookbook_recipes`, `cookbook_cook_log`: **Permanent retention** (never pruned).
 <!-- #584 TEMP-REMOVE (∃-Mail): reports retention bullet.
 - `reports` (∃-Mail): purges records where `createdAt < today - 7d AND read AND NOT starred` — unread and starred are never pruned.

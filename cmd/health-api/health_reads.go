@@ -261,23 +261,40 @@ type profileBandBody struct {
 	Hi *float64 `json:"hi"`
 }
 
+// profileModesBody is the per-target modes object. Pointers so an absent key
+// is a missing field, never an empty mode; a present key must still be
+// non-empty. Values are validated by the store (manual|auto_maintain|
+// auto_gains — plain "auto" is rejected).
+type profileModesBody struct {
+	Weight      *string `json:"weight"`
+	Protein     *string `json:"protein"`
+	Fat         *string `json:"fat"`
+	Fiber       *string `json:"fiber"`
+	ActiveKcal  *string `json:"active_kcal"`
+	WorkoutKcal *string `json:"workout_kcal"`
+	Steps       *string `json:"steps"`
+}
+
 // profileBody is the PUT body: the profile fields directly, no wrapper,
-// every field required. Pointers (not values) so "absent" never decodes as
-// zero; DisallowUnknownFields rejects typos instead of ignoring them.
+// every field required except modes. Pointers (not values) so "absent" never
+// decodes as zero; DisallowUnknownFields rejects typos instead of ignoring
+// them.
 type profileBody struct {
-	WeightGoalKg      *float64         `json:"weight_goal_kg"`
-	ProteinG          *profileBandBody `json:"protein_g"`
-	FatPctOfCal       *profileBandBody `json:"fat_pct_of_cal"`
-	FiberGPer1000Kcal *float64         `json:"fiber_g_per_1000_kcal"`
-	CarbsPctOfCal     *profileBandBody `json:"carbs_pct_of_cal"`
-	ActiveKcalMin     *float64         `json:"active_kcal_min"`
-	WorkoutKcalMin    *float64         `json:"workout_kcal_min"`
-	StepsMin          *float64         `json:"steps_min"`
+	WeightGoalKg      *float64          `json:"weight_goal_kg"`
+	ProteinG          *profileBandBody  `json:"protein_g"`
+	FatPctOfCal       *profileBandBody  `json:"fat_pct_of_cal"`
+	FiberGPer1000Kcal *float64          `json:"fiber_g_per_1000_kcal"`
+	CarbsPctOfCal     *profileBandBody  `json:"carbs_pct_of_cal"`
+	ActiveKcalMin     *float64          `json:"active_kcal_min"`
+	WorkoutKcalMin    *float64          `json:"workout_kcal_min"`
+	StepsMin          *float64          `json:"steps_min"`
+	Modes             *profileModesBody `json:"modes"`
 }
 
 // profile converts a decoded body to the store type, collecting the names
-// of every absent field (nested band ends included) so one 422 lists them
-// all instead of failing on the first.
+// of every absent field (nested band ends and mode keys included) so one 422
+// lists them all instead of failing on the first. An omitted modes object is
+// the legacy payload: it means all-manual, never a missing field.
 func (b profileBody) profile() (healthcheck.Profile, []string) {
 	var p healthcheck.Profile
 	var missing []string
@@ -303,6 +320,28 @@ func (b profileBody) profile() (healthcheck.Profile, []string) {
 	p.ActiveKcalMin = num("active_kcal_min", b.ActiveKcalMin)
 	p.WorkoutKcalMin = num("workout_kcal_min", b.WorkoutKcalMin)
 	p.StepsMin = num("steps_min", b.StepsMin)
+	if b.Modes == nil {
+		// Legacy payload from before modes existed: keep it working by
+		// meaning all-manual, exactly like an absent stored modes.
+		p.Modes = healthcheck.AllManualModes()
+	} else {
+		mode := func(name string, v *string) string {
+			if v == nil || *v == "" {
+				missing = append(missing, "modes."+name)
+				return ""
+			}
+			return *v
+		}
+		p.Modes = healthcheck.Modes{
+			Weight:      mode("weight", b.Modes.Weight),
+			Protein:     mode("protein", b.Modes.Protein),
+			Fat:         mode("fat", b.Modes.Fat),
+			Fiber:       mode("fiber", b.Modes.Fiber),
+			ActiveKcal:  mode("active_kcal", b.Modes.ActiveKcal),
+			WorkoutKcal: mode("workout_kcal", b.Modes.WorkoutKcal),
+			Steps:       mode("steps", b.Modes.Steps),
+		}
+	}
 	return p, missing
 }
 
@@ -310,7 +349,9 @@ func (b profileBody) profile() (healthcheck.Profile, []string) {
 // before any store is opened (malformed JSON, unknown fields, missing
 // fields and wrong types are all DB-free 422s); domain validation is the
 // store's, mapped to 422 by writeHealthErr. No partial patch: every field
-// is required and every field is written.
+// is required and every field is written, except modes: omitted (legacy
+// payloads) means all-manual, while a present modes object must carry all
+// seven keys with values manual|auto_maintain|auto_gains.
 func healthProfilePut(w http.ResponseWriter, r *http.Request) {
 	var body profileBody
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))

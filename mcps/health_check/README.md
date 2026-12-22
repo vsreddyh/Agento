@@ -24,8 +24,12 @@ collections.
   `{lo,hi}` (104/143), `fat_pct_of_cal` `{lo,hi}` (25/35),
   `fiber_g_per_1000_kcal` (14), `carbs_pct_of_cal` `{lo,hi}` (45/65, stored
   and reserved — not evaluated yet), `active_kcal_min` (300),
-  `workout_kcal_min` (300), `steps_min` (8000). Validation: finite numbers
-  >= 0, `lo <= hi`, percentages 0–100, plus plausibility caps
+  `workout_kcal_min` (300), `steps_min` (8000), and `modes`
+  `{weight,protein,fat,fiber,active_kcal,workout_kcal,steps}`, each `manual`
+  (default) | `auto_maintain` | `auto_gains` — no plain `auto`, carbs has no
+  mode, and a missing/legacy `modes` reads as all manual. Validation: finite
+  numbers >= 0, `lo <= hi`, percentages 0–100, modes one of the three
+  accepted values, plus plausibility caps
   (`weight_goal_kg` <= 500, `protein_g`/`fiber_g_per_1000_kcal` <= 10000,
   `active_kcal_min`/`workout_kcal_min` <= 100000, `steps_min` <= 1000000).
 
@@ -55,13 +59,24 @@ counts (`macro_counts`), plus `workout_kcal` + `active_kcal` as separate
 cal-out lines (no single net: Health Connect active calories already
 include exercise). It also resolves the profile into that day's targets,
 status and display strings server-side; missing data stays unknown/null and
-partial macros stay partial (lower bounds). Activity targets expose the
-configured minimum and the derived all-time `personal_record`;
-auto-adjustment is future work (#671).
+partial macros stay partial (lower bounds). Each target entry carries its
+`mode`: `manual` keeps the configured value and display, while
+`auto_maintain`/`auto_gains` are recomputed on every read from the 30-day
+history window ending on that day and never stored (maintain follows the
+30-day median/average; gains follows a logarithmic curve from the 30-day
+baseline toward the 30-day high (the all-time personal record for
+activity); no history falls back to the manual
+values). Protein/fat entries expose the resolved `lo`/`hi`, fiber the
+resolved `rate`, weight the resolved `target`, and activity entries `min`
+(configured floor), `personal_record` (all-time best observed day) and
+`target` (resolved threshold; equals `min` for manual, and can exceed
+`personal_record` when the floor is higher).
 
 Profile (singleton): `get_health_profile()` reads it;
 `update_health_profile(…)` (ask) replaces the whole profile, with the same
-validation.
+validation. `modes` is optional on update (omitted → all manual; when
+present all seven keys are required, each `manual`, `auto_maintain` or
+`auto_gains`).
 
 Sort is two enums on every `list_*`: `sort_by` names only that list's
 fields (`list_food`: `datetime,kcal`; `list_weight`: `date,kg`;

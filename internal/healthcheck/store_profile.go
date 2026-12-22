@@ -27,6 +27,92 @@ type Band struct {
 	Hi float64 `bson:"hi" json:"hi"`
 }
 
+// Per-target modes: how a target's value is decided. manual keeps the
+// configured target; the auto modes let evaluation derive it instead.
+const (
+	ModeManual       = "manual"
+	ModeAutoMaintain = "auto_maintain"
+	ModeAutoGains    = "auto_gains"
+)
+
+// Modes carries one mode per target. The zero value is not meaningful on its
+// own: NormalizeModes maps it to all-manual, which is the legacy behavior.
+type Modes struct {
+	Weight      string `bson:"weight" json:"weight"`
+	Protein     string `bson:"protein" json:"protein"`
+	Fat         string `bson:"fat" json:"fat"`
+	Fiber       string `bson:"fiber" json:"fiber"`
+	ActiveKcal  string `bson:"active_kcal" json:"active_kcal"`
+	WorkoutKcal string `bson:"workout_kcal" json:"workout_kcal"`
+	Steps       string `bson:"steps" json:"steps"`
+}
+
+// AllManualModes is the explicit all-manual set: the rollout default and the
+// normalized form of an empty Modes.
+func AllManualModes() Modes {
+	return Modes{
+		Weight:      ModeManual,
+		Protein:     ModeManual,
+		Fat:         ModeManual,
+		Fiber:       ModeManual,
+		ActiveKcal:  ModeManual,
+		WorkoutKcal: ModeManual,
+		Steps:       ModeManual,
+	}
+}
+
+// NormalizeModes maps the empty string to manual: documents and payloads
+// written before modes existed decode as empty and mean manual. Any other
+// value is left as-is so validation still sees a typo.
+func NormalizeModes(m Modes) Modes {
+	norm := func(s string) string {
+		if s == "" {
+			return ModeManual
+		}
+		return s
+	}
+	return Modes{
+		Weight:      norm(m.Weight),
+		Protein:     norm(m.Protein),
+		Fat:         norm(m.Fat),
+		Fiber:       norm(m.Fiber),
+		ActiveKcal:  norm(m.ActiveKcal),
+		WorkoutKcal: norm(m.WorkoutKcal),
+		Steps:       norm(m.Steps),
+	}
+}
+
+// validMode reports whether s is one of the three accepted modes. "auto" is
+// deliberately not a mode: the auto behavior is always target-specific.
+func validMode(s string) bool {
+	switch s {
+	case ModeManual, ModeAutoMaintain, ModeAutoGains:
+		return true
+	}
+	return false
+}
+
+// AnyAutoMode reports whether any target is in a derived (non-manual) mode,
+// after normalizing empty strings.
+func AnyAutoMode(m Modes) bool {
+	return NormalizeModes(m) != AllManualModes()
+}
+
+// modesMap renders normalized modes as the canonical nested map shared by the
+// response map and the stored document, so all seven keys are always present.
+func modesMap(m Modes) bson.M {
+	m = NormalizeModes(m)
+	return bson.M{
+		"weight":       m.Weight,
+		"protein":      m.Protein,
+		"fat":          m.Fat,
+		"fiber":        m.Fiber,
+		"active_kcal":  m.ActiveKcal,
+		"workout_kcal": m.WorkoutKcal,
+		"steps":        m.Steps,
+	}
+}
+
 // Profile is the singleton health profile: the targets daily_summary
 // evaluates against. One document, full replacement on update.
 type Profile struct {
@@ -38,6 +124,7 @@ type Profile struct {
 	ActiveKcalMin     float64 `bson:"active_kcal_min" json:"active_kcal_min"`
 	WorkoutKcalMin    float64 `bson:"workout_kcal_min" json:"workout_kcal_min"`
 	StepsMin          float64 `bson:"steps_min" json:"steps_min"`
+	Modes             Modes   `bson:"modes" json:"modes"`
 }
 
 // DefaultProfile is the rollout default: an absent profile reads as these
@@ -52,6 +139,7 @@ func DefaultProfile() Profile {
 		ActiveKcalMin:     300,
 		WorkoutKcalMin:    300,
 		StepsMin:          8000,
+		Modes:             AllManualModes(),
 	}
 }
 
@@ -114,6 +202,26 @@ func ValidateProfile(p Profile) error {
 	if err := checkProfileNum("steps_min", p.StepsMin, float64(maxSteps)); err != nil {
 		return err
 	}
+	// Empty is legacy/manual, so old documents and payloads stay valid; any
+	// other unknown value (including plain "auto") is a typo.
+	modes := NormalizeModes(p.Modes)
+	for _, m := range []struct {
+		name string
+		val  string
+	}{
+		{"weight", modes.Weight},
+		{"protein", modes.Protein},
+		{"fat", modes.Fat},
+		{"fiber", modes.Fiber},
+		{"active_kcal", modes.ActiveKcal},
+		{"workout_kcal", modes.WorkoutKcal},
+		{"steps", modes.Steps},
+	} {
+		if !validMode(m.val) {
+			return fail("modes.%s must be one of %s|%s|%s, got %q",
+				m.name, ModeManual, ModeAutoMaintain, ModeAutoGains, m.val)
+		}
+	}
 	return nil
 }
 
@@ -130,6 +238,7 @@ func profileMap(p Profile) bson.M {
 		"active_kcal_min":       p.ActiveKcalMin,
 		"workout_kcal_min":      p.WorkoutKcalMin,
 		"steps_min":             p.StepsMin,
+		"modes":                 modesMap(p.Modes),
 	}
 }
 
@@ -150,6 +259,9 @@ func (s *Store) loadProfileDoc(ctx context.Context) (doc profileDoc, found bool,
 	if err != nil {
 		return profileDoc{}, false, err
 	}
+	// Legacy documents predate modes: decode leaves them empty, and every
+	// reader must see manual rather than "unset".
+	doc.Profile.Modes = NormalizeModes(doc.Profile.Modes)
 	return doc, true, nil
 }
 
@@ -190,6 +302,7 @@ func (s *Store) GetProfile(ctx context.Context) (bson.M, error) {
 // so an invalid profile is never stored, and returns the stored map
 // including updated_at.
 func (s *Store) UpdateProfile(ctx context.Context, p Profile) (bson.M, error) {
+	p.Modes = NormalizeModes(p.Modes)
 	if err := ValidateProfile(p); err != nil {
 		return nil, err
 	}

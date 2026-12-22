@@ -238,6 +238,36 @@ data class HealthBand(
     val hi: Double = 0.0,
 )
 
+/** How one target is resolved: a fixed manual value, or a server-computed
+ * automatic one (#671). Only these three strings are valid on the wire.
+ */
+internal const val HEALTH_MODE_MANUAL = "manual"
+internal const val HEALTH_MODE_AUTO_MAINTAIN = "auto_maintain"
+internal const val HEALTH_MODE_AUTO_GAINS = "auto_gains"
+
+/** Per-target resolution modes from the health profile, one field per
+ * target. Unknown or missing values read as [HEALTH_MODE_MANUAL], never a
+ * throw, so an older server (no "modes" at all) behaves as before.
+ */
+@Immutable
+data class HealthModes(
+    val weight: String = HEALTH_MODE_MANUAL,
+    val protein: String = HEALTH_MODE_MANUAL,
+    val fat: String = HEALTH_MODE_MANUAL,
+    val fiber: String = HEALTH_MODE_MANUAL,
+    val activeKcal: String = HEALTH_MODE_MANUAL,
+    val workoutKcal: String = HEALTH_MODE_MANUAL,
+    val steps: String = HEALTH_MODE_MANUAL,
+) {
+    /** True when every target is manually set (the pre-#671 wire shape). */
+    internal fun allManual(): Boolean = !anyAuto()
+
+    /** True when at least one target is server-computed. */
+    internal fun anyAuto(): Boolean = listOf(
+        weight, protein, fat, fiber, activeKcal, workoutKcal, steps,
+    ).any { it != HEALTH_MODE_MANUAL }
+}
+
 /** The user's health goals, as stored by the server. Every field defaults
  * to a neutral zero so a caller can build one up field by field.
  */
@@ -251,27 +281,50 @@ data class HealthProfile(
     val activeKcalMin: Double = 0.0,
     val workoutKcalMin: Double = 0.0,
     val stepsMin: Double = 0.0,
+    val modes: HealthModes = HealthModes(),
 )
 
-/** The profile fields as the PUT body: snake_case keys, no envelope. */
-internal fun healthProfileJson(profile: HealthProfile): JSONObject = JSONObject()
-    .put("weight_goal_kg", profile.weightGoalKg)
-    .put(
-        "protein_g",
-        JSONObject().put("lo", profile.proteinG.lo).put("hi", profile.proteinG.hi),
-    )
-    .put(
-        "fat_pct_of_cal",
-        JSONObject().put("lo", profile.fatPctOfCal.lo).put("hi", profile.fatPctOfCal.hi),
-    )
-    .put("fiber_g_per_1000_kcal", profile.fiberGPer1000Kcal)
-    .put(
-        "carbs_pct_of_cal",
-        JSONObject().put("lo", profile.carbsPctOfCal.lo).put("hi", profile.carbsPctOfCal.hi),
-    )
-    .put("active_kcal_min", profile.activeKcalMin)
-    .put("workout_kcal_min", profile.workoutKcalMin)
-    .put("steps_min", profile.stepsMin)
+/** The profile fields as the PUT body: snake_case keys, no envelope. The
+ * "modes" object is written only when a target is non-manual, so a fully
+ * manual profile stays readable by pre-#671 servers that reject unknown
+ * fields; when it is written, all seven keys are (the server reads it as a
+ * full modes object).
+ */
+internal fun healthProfileJson(profile: HealthProfile): JSONObject {
+    val json = JSONObject()
+        .put("weight_goal_kg", profile.weightGoalKg)
+        .put(
+            "protein_g",
+            JSONObject().put("lo", profile.proteinG.lo).put("hi", profile.proteinG.hi),
+        )
+        .put(
+            "fat_pct_of_cal",
+            JSONObject().put("lo", profile.fatPctOfCal.lo).put("hi", profile.fatPctOfCal.hi),
+        )
+        .put("fiber_g_per_1000_kcal", profile.fiberGPer1000Kcal)
+        .put(
+            "carbs_pct_of_cal",
+            JSONObject().put("lo", profile.carbsPctOfCal.lo).put("hi", profile.carbsPctOfCal.hi),
+        )
+        .put("active_kcal_min", profile.activeKcalMin)
+        .put("workout_kcal_min", profile.workoutKcalMin)
+        .put("steps_min", profile.stepsMin)
+    val modes = profile.modes
+    if (modes.anyAuto()) {
+        json.put(
+            "modes",
+            JSONObject()
+                .put("weight", modes.weight)
+                .put("protein", modes.protein)
+                .put("fat", modes.fat)
+                .put("fiber", modes.fiber)
+                .put("active_kcal", modes.activeKcal)
+                .put("workout_kcal", modes.workoutKcal)
+                .put("steps", modes.steps),
+        )
+    }
+    return json
+}
 
 /** Parses the profile envelope (`{"ok":true,"profile":{…}}`). Unlike the
  * day parser, a malformed profile is a hard error: the PUT screen must
@@ -296,6 +349,29 @@ internal fun parseHealthProfile(body: String): HealthProfile {
         }
         return HealthBand(lo = side("lo"), hi = side("hi"))
     }
+    // Optional "modes" (#671): an older server omits it, and an unknown or
+    // blank mode falls back to manual rather than failing the profile.
+    fun mode(m: JSONObject, key: String): String {
+        val raw = if (m.isNull(key)) "" else m.optString(key, "")
+        return when (raw) {
+            HEALTH_MODE_AUTO_MAINTAIN, HEALTH_MODE_AUTO_GAINS -> raw
+            else -> HEALTH_MODE_MANUAL
+        }
+    }
+    val modesObj = p.optJSONObject("modes")
+    val modes = if (modesObj == null) {
+        HealthModes()
+    } else {
+        HealthModes(
+            weight = mode(modesObj, "weight"),
+            protein = mode(modesObj, "protein"),
+            fat = mode(modesObj, "fat"),
+            fiber = mode(modesObj, "fiber"),
+            activeKcal = mode(modesObj, "active_kcal"),
+            workoutKcal = mode(modesObj, "workout_kcal"),
+            steps = mode(modesObj, "steps"),
+        )
+    }
     return HealthProfile(
         weightGoalKg = num("weight_goal_kg"),
         proteinG = band("protein_g"),
@@ -305,6 +381,7 @@ internal fun parseHealthProfile(body: String): HealthProfile {
         activeKcalMin = num("active_kcal_min"),
         workoutKcalMin = num("workout_kcal_min"),
         stepsMin = num("steps_min"),
+        modes = modes,
     )
 }
 

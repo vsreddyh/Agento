@@ -165,12 +165,25 @@ func TestHealthReadsRoundTrip(t *testing.T) {
 
 // validProfileJSON is a complete PUT body: every field, bands with both
 // ends. The strict-decode tests below mutate one thing at a time from it.
+// It has no modes on purpose: legacy payloads must keep working (omitted
+// modes means all-manual).
 const validProfileJSON = `{"weight_goal_kg":65,` +
 	`"protein_g":{"lo":104,"hi":143},` +
 	`"fat_pct_of_cal":{"lo":25,"hi":35},` +
 	`"fiber_g_per_1000_kcal":14,` +
 	`"carbs_pct_of_cal":{"lo":45,"hi":65},` +
 	`"active_kcal_min":300,"workout_kcal_min":300,"steps_min":8000}`
+
+// validProfileModesJSON is validProfileJSON plus a full seven-key modes
+// object (mixed auto/manual). A present modes object must name every target.
+const validProfileModesJSON = `{"weight_goal_kg":65,` +
+	`"protein_g":{"lo":104,"hi":143},` +
+	`"fat_pct_of_cal":{"lo":25,"hi":35},` +
+	`"fiber_g_per_1000_kcal":14,` +
+	`"carbs_pct_of_cal":{"lo":45,"hi":65},` +
+	`"active_kcal_min":300,"workout_kcal_min":300,"steps_min":8000,` +
+	`"modes":{"weight":"auto_maintain","protein":"auto_gains","fat":"manual",` +
+	`"fiber":"manual","active_kcal":"auto_maintain","workout_kcal":"manual","steps":"auto_gains"}}`
 
 // healthProfileCall drives the profile handler directly, like
 // healthReadReq does for the reads.
@@ -226,6 +239,10 @@ func TestHealthProfilePutStrictDecode(t *testing.T) {
 		{"wrong scalar type", strings.Replace(validProfileJSON, `"weight_goal_kg":65`, `"weight_goal_kg":"65"`, 1), "weight_goal_kg"},
 		{"missing band end", strings.Replace(validProfileJSON, `"protein_g":{"lo":104,"hi":143}`, `"protein_g":{"lo":104}`, 1), "protein_g.hi"},
 		{"wrong band type", strings.Replace(validProfileJSON, `"fat_pct_of_cal":{"lo":25,"hi":35}`, `"fat_pct_of_cal":{"lo":25,"hi":"35"}`, 1), "fat_pct_of_cal"},
+		{"missing mode", strings.Replace(validProfileModesJSON, `,"steps":"auto_gains"`, "", 1), "modes.steps"},
+		{"empty mode", strings.Replace(validProfileModesJSON, `"fat":"manual"`, `"fat":""`, 1), "modes.fat"},
+		{"unknown mode field", strings.Replace(validProfileModesJSON, `"fat":"manual"`, `"fat":"manual","bogus":"manual"`, 1), "unknown field"},
+		{"wrong mode type", strings.Replace(validProfileModesJSON, `"fiber":"manual"`, `"fiber":1`, 1), "invalid JSON"},
 		{"trailing data", validProfileJSON + `{}`, "unexpected data"},
 	}
 	for _, tc := range cases {
@@ -258,6 +275,7 @@ func TestHealthProfileWithoutStore(t *testing.T) {
 	for _, tc := range []struct{ method, body string }{
 		{http.MethodGet, ""},
 		{http.MethodPut, validProfileJSON},
+		{http.MethodPut, validProfileModesJSON},
 	} {
 		w := healthProfileCall(t, tc.method, tc.body, true)
 		if w.Code != http.StatusInternalServerError {
@@ -313,6 +331,32 @@ func TestHealthProfileRoundTrip(t *testing.T) {
 		}
 		return p
 	}
+	modesOf := func(p map[string]any) map[string]any {
+		t.Helper()
+		m, ok := p["modes"].(map[string]any)
+		if !ok {
+			t.Fatalf("no modes object in profile: %v", p)
+		}
+		return m
+	}
+	// wantModes pins the whole map: GET always carries all seven keys, so
+	// a missing or extra key is a contract break too.
+	wantModes := func(p map[string]any, want map[string]string) {
+		t.Helper()
+		m := modesOf(p)
+		if len(m) != len(want) {
+			t.Fatalf("modes = %v, want %v", m, want)
+		}
+		for k, v := range want {
+			if m[k] != v {
+				t.Fatalf("modes.%s = %v, want %q (all: %v)", k, m[k], v, m)
+			}
+		}
+	}
+	allManual := map[string]string{
+		"weight": "manual", "protein": "manual", "fat": "manual",
+		"fiber": "manual", "active_kcal": "manual", "workout_kcal": "manual", "steps": "manual",
+	}
 
 	// Absent profile reads as the rollout defaults, with no invented
 	// updated_at.
@@ -354,6 +398,8 @@ func TestHealthProfileRoundTrip(t *testing.T) {
 	if _, ok := p["updated_at"].(string); !ok {
 		t.Fatalf("PUT echo must carry updated_at: %v", p)
 	}
+	// The payload had no modes: legacy means all-manual, stored whole.
+	wantModes(p, allManual)
 
 	// GET reads the same document back.
 	code, out = do(http.MethodGet, "")
@@ -363,6 +409,7 @@ func TestHealthProfileRoundTrip(t *testing.T) {
 	if p = profileOf(out); p["active_kcal_min"] != float64(350) {
 		t.Fatalf("GET stored: %v", p)
 	}
+	wantModes(p, allManual)
 
 	// Domain validation is the store's: a reversed band and a negative
 	// number are 422s, and nothing is stored.
@@ -377,4 +424,32 @@ func TestHealthProfileRoundTrip(t *testing.T) {
 	if code, out = do(http.MethodGet, ""); code != http.StatusOK || profileOf(out)["weight_goal_kg"] != 70.5 {
 		t.Fatalf("rejected PUT must not store: %d %v", code, out)
 	}
+
+	// Modes persist exactly as sent, mixed auto/manual included.
+	mixed := map[string]string{
+		"weight": "auto_maintain", "protein": "auto_gains", "fat": "manual",
+		"fiber": "manual", "active_kcal": "auto_maintain", "workout_kcal": "manual", "steps": "auto_gains",
+	}
+	putModes := strings.TrimSuffix(put, "}") + `,"modes":{` +
+		`"weight":"auto_maintain","protein":"auto_gains","fat":"manual",` +
+		`"fiber":"manual","active_kcal":"auto_maintain","workout_kcal":"manual","steps":"auto_gains"}}`
+	if code, out = do(http.MethodPut, putModes); code != http.StatusOK {
+		t.Fatalf("PUT modes: got %d (%v)", code, out)
+	}
+	wantModes(profileOf(out), mixed)
+	if code, out = do(http.MethodGet, ""); code != http.StatusOK {
+		t.Fatalf("GET modes: got %d (%v)", code, out)
+	}
+	wantModes(profileOf(out), mixed)
+
+	// The store validates each mode: plain "auto" is a 422 and the stored
+	// profile (modes included) is untouched.
+	badMode := strings.Replace(putModes, `"weight":"auto_maintain"`, `"weight":"auto"`, 1)
+	if code, out = do(http.MethodPut, badMode); code != http.StatusUnprocessableEntity {
+		t.Fatalf("PUT bad mode: got %d (%v), want 422", code, out)
+	}
+	if code, out = do(http.MethodGet, ""); code != http.StatusOK {
+		t.Fatalf("GET after bad mode: got %d (%v)", code, out)
+	}
+	wantModes(profileOf(out), mixed)
 }

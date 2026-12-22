@@ -78,4 +78,44 @@ class HealthScreenTest {
         )
         assertNull(fatLineNote(fatCount = 3, foodCount = 3, hasFatTotal = false, kcalCount = 2))
     }
+
+    // Activity target suffix (#671): display string and all-time PR are
+    // both optional served values, formatted app-side only.
+
+    @Test
+    fun `activity suffix is empty when the server sent neither`() {
+        assertEquals("", activityTargetSuffix(null, null, "kcal"))
+        assertEquals("", activityTargetSuffix("   ", null, "kcal"))
+    }
+
+    @Test
+    fun `activity suffix shows the display target alone`() {
+        assertEquals(" (min 300 kcal)", activityTargetSuffix("min 300 kcal", null, "kcal"))
+    }
+
+    @Test
+    fun `activity suffix shows the personal record alone`() {
+        assertEquals(" (PR 900 kcal)", activityTargetSuffix(null, 900.0, "kcal"))
+    }
+
+    @Test
+    fun `activity suffix shows display then personal record`() {
+        assertEquals(
+            " (min 300 kcal, PR 900 kcal)",
+            activityTargetSuffix("min 300 kcal", 900.0, "kcal"),
+        )
+    }
+
+    @Test
+    fun `a zero personal record still renders`() {
+        assertEquals(" (PR 0 kcal)", activityTargetSuffix(null, 0.0, "kcal"))
+    }
+
+    @Test
+    fun `activity suffix carries the steps unit`() {
+        assertEquals(
+            " (min 8000 steps, PR 12000 steps)",
+            activityTargetSuffix("min 8000 steps", 12000.0, "steps"),
+        )
+    }
 }
