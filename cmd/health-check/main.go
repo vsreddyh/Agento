@@ -1,7 +1,7 @@
-// Command health-check is the food + weight + sleep + workout MCP server.
-// Storage: MongoDB (hc_food_log, hc_weight, hc_days, hc_sleep,
-// hc_workouts — all permanent, no prune, no TTL). Runs over stdio for MCP
-// clients.
+// Command health-check is the food + weight + sleep + workout + profile MCP
+// server. Storage: MongoDB (hc_food_log, hc_weight, hc_days, hc_sleep,
+// hc_workouts, hc_profile — all permanent, no prune, no TTL). Runs over
+// stdio for MCP clients.
 package main
 
 import (
@@ -166,6 +166,31 @@ type deleteWorkoutInput struct {
 type dailySummaryInput struct {
 	Date string `json:"date,omitempty"`
 }
+
+// profileBandInput is one inclusive target range. Both ends are required:
+// a band is lo..hi, never half a range.
+type profileBandInput struct {
+	Lo float64 `json:"lo"`
+	Hi float64 `json:"hi"`
+}
+
+// profileInput is the full singleton health profile. Every field is
+// required because update_health_profile replaces the whole document: an
+// omitted field must be a schema error, never a silently defaulted value.
+type profileInput struct {
+	WeightGoalKg      float64          `json:"weight_goal_kg"`
+	ProteinG          profileBandInput `json:"protein_g"`
+	FatPctOfCal       profileBandInput `json:"fat_pct_of_cal"`
+	FiberGPer1000Kcal float64          `json:"fiber_g_per_1000_kcal"`
+	CarbsPctOfCal     profileBandInput `json:"carbs_pct_of_cal"`
+	ActiveKcalMin     float64          `json:"active_kcal_min"`
+	WorkoutKcalMin    float64          `json:"workout_kcal_min"`
+	StepsMin          float64          `json:"steps_min"`
+}
+
+// getHealthProfileInput is empty on purpose: the tool takes no arguments,
+// and naming it keeps the schema test able to assert that it stays empty.
+type getHealthProfileInput struct{}
 
 func dayOf(date string) string {
 	// Trimmed: whitespace-only counts as absent (today), like every other
@@ -440,6 +465,35 @@ func main() {
 			}
 			sum["ok"] = true
 			return result(sum)
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "get_health_profile",
+		Description: "Returns the server-side singleton health profile (goals, target bands and minimums) shared by the app and the agent. An absent profile returns the rollout defaults in the same shape, so readers never branch on existence. Fields: weight_goal_kg, protein_g{lo,hi}, fat_pct_of_cal{lo,hi}, fiber_g_per_1000_kcal, carbs_pct_of_cal{lo,hi}, active_kcal_min, workout_kcal_min, steps_min — plus updated_at once the profile has been written."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, _ getHealthProfileInput) (*mcp.CallToolResult, map[string]any, error) {
+			row, err := store.GetProfile(ctx)
+			if err != nil {
+				return fail(err)
+			}
+			return result(map[string]any{"ok": true, "profile": row})
+		})
+
+	mcp.AddTool(s, &mcp.Tool{Name: "update_health_profile",
+		Description: "FULL REPLACEMENT of the singleton health profile shared by the app and the agent: every field is required, there is no partial patch (read with get_health_profile, change, send the whole profile back). Validation: every number finite and >= 0, each band lo <= hi, fat_pct_of_cal/carbs_pct_of_cal inside 0..100, caps weight_goal_kg <= 500, protein_g/fiber_g_per_1000_kcal <= 10000, active_kcal_min/workout_kcal_min <= 100000, steps_min <= 1000000. Ask-gated. Returns the stored profile including updated_at."},
+		func(ctx context.Context, _ *mcp.CallToolRequest, in profileInput) (*mcp.CallToolResult, map[string]any, error) {
+			row, err := store.UpdateProfile(ctx, healthcheck.Profile{
+				WeightGoalKg:      in.WeightGoalKg,
+				ProteinG:          healthcheck.Band{Lo: in.ProteinG.Lo, Hi: in.ProteinG.Hi},
+				FatPctOfCal:       healthcheck.Band{Lo: in.FatPctOfCal.Lo, Hi: in.FatPctOfCal.Hi},
+				FiberGPer1000Kcal: in.FiberGPer1000Kcal,
+				CarbsPctOfCal:     healthcheck.Band{Lo: in.CarbsPctOfCal.Lo, Hi: in.CarbsPctOfCal.Hi},
+				ActiveKcalMin:     in.ActiveKcalMin,
+				WorkoutKcalMin:    in.WorkoutKcalMin,
+				StepsMin:          in.StepsMin,
+			})
+			if err != nil {
+				return fail(err)
+			}
+			return result(map[string]any{"ok": true, "profile": row})
 		})
 
 	if err := s.Run(context.Background(), &mcp.StdioTransport{}); err != nil {

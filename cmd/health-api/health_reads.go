@@ -1,18 +1,21 @@
 package main
 
-// Health reads: the app-facing surface over the healthcheck store (#632
-// Phase C). The agent reads and writes through the health-check MCP
-// server; the app reads here (the device writes via /api/health/sync).
-// Shapes mirror the MCP list verbs (including the sort_by/sort echo);
-// like the money reads, validation failures are the app's own 422s.
-// Natural keys, not row ids: food rows carry `id`, weight rows are keyed
-// by `date`, sleep/workout day-docs by `day` (entries inside carry `id`);
-// a stray `_id` is canonicalized to `id` (#433).
+// Health reads + profile: the app-facing surface over the healthcheck
+// store (#632 Phase C). The agent reads and writes through the
+// health-check MCP server; the app reads here (the device writes activity
+// via /api/health/sync) and owns the profile singleton (GET/PUT
+// /api/health/profile, #668). Shapes mirror the MCP list verbs (including
+// the sort_by/sort echo); like the money reads, validation failures are
+// the app's own 422s. Natural keys, not row ids: food rows carry `id`,
+// weight rows are keyed by `date`, sleep/workout day-docs by `day`
+// (entries inside carry `id`); a stray `_id` is canonicalized to `id`
+// (#433).
 
 import (
 	"agento/internal/healthcheck"
 	"agento/internal/validate"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -23,14 +26,15 @@ import (
 	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
-// registerHealthReads wires the read-only health routes. Called from
-// registerHealth so main stays a list of domains.
+// registerHealthReads wires the health read routes plus the profile
+// singleton. Called from registerHealth so main stays a list of domains.
 func registerHealthReads(mux *http.ServeMux) {
 	mux.HandleFunc("/api/health/daily-summary", healthDailySummary)
 	mux.HandleFunc("/api/health/food", healthFood)
 	mux.HandleFunc("/api/health/weight", healthWeight)
 	mux.HandleFunc("/api/health/sleep", healthSleep)
 	mux.HandleFunc("/api/health/workouts", healthWorkouts)
+	mux.HandleFunc("/api/health/profile", healthProfile)
 }
 
 func writeHealthErr(w http.ResponseWriter, err error) {
@@ -212,4 +216,131 @@ func healthWorkouts(w http.ResponseWriter, r *http.Request) {
 			strings.TrimSpace(q.Get("sort_by")), strings.TrimSpace(q.Get("sort")),
 			strings.TrimSpace(q.Get("type")))
 	})
+}
+
+// healthProfile serves the profile singleton: GET reads it (defaults when
+// nothing is stored yet), PUT replaces every field. The document is the
+// target source for daily_summary, so one shape serves app, agent and the
+// summary alike.
+func healthProfile(w http.ResponseWriter, r *http.Request) {
+	if code, detail := authorize(r); code != 0 {
+		writeJSON(w, code, bson.M{"detail": detail})
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		healthProfileGet(w, r)
+	case http.MethodPut:
+		healthProfilePut(w, r)
+	default:
+		writeJSON(w, http.StatusMethodNotAllowed, bson.M{"detail": "method not allowed"})
+	}
+}
+
+func healthProfileGet(w http.ResponseWriter, r *http.Request) {
+	store, err := healthStore()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, bson.M{"detail": "MONGODB_URI not set"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	profile, err := store.GetProfile(ctx)
+	if err != nil {
+		writeHealthErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, bson.M{"ok": true, "profile": profile})
+}
+
+// profileBandBody is a Band with both ends required: a pointer tells an
+// absent end from a legitimate zero, so a missing `hi` is a missing field
+// rather than a silent 0.
+type profileBandBody struct {
+	Lo *float64 `json:"lo"`
+	Hi *float64 `json:"hi"`
+}
+
+// profileBody is the PUT body: the profile fields directly, no wrapper,
+// every field required. Pointers (not values) so "absent" never decodes as
+// zero; DisallowUnknownFields rejects typos instead of ignoring them.
+type profileBody struct {
+	WeightGoalKg      *float64         `json:"weight_goal_kg"`
+	ProteinG          *profileBandBody `json:"protein_g"`
+	FatPctOfCal       *profileBandBody `json:"fat_pct_of_cal"`
+	FiberGPer1000Kcal *float64         `json:"fiber_g_per_1000_kcal"`
+	CarbsPctOfCal     *profileBandBody `json:"carbs_pct_of_cal"`
+	ActiveKcalMin     *float64         `json:"active_kcal_min"`
+	WorkoutKcalMin    *float64         `json:"workout_kcal_min"`
+	StepsMin          *float64         `json:"steps_min"`
+}
+
+// profile converts a decoded body to the store type, collecting the names
+// of every absent field (nested band ends included) so one 422 lists them
+// all instead of failing on the first.
+func (b profileBody) profile() (healthcheck.Profile, []string) {
+	var p healthcheck.Profile
+	var missing []string
+	num := func(name string, v *float64) float64 {
+		if v == nil {
+			missing = append(missing, name)
+			return 0
+		}
+		return *v
+	}
+	band := func(name string, v *profileBandBody) healthcheck.Band {
+		if v == nil {
+			missing = append(missing, name)
+			return healthcheck.Band{}
+		}
+		return healthcheck.Band{Lo: num(name+".lo", v.Lo), Hi: num(name+".hi", v.Hi)}
+	}
+	p.WeightGoalKg = num("weight_goal_kg", b.WeightGoalKg)
+	p.ProteinG = band("protein_g", b.ProteinG)
+	p.FatPctOfCal = band("fat_pct_of_cal", b.FatPctOfCal)
+	p.FiberGPer1000Kcal = num("fiber_g_per_1000_kcal", b.FiberGPer1000Kcal)
+	p.CarbsPctOfCal = band("carbs_pct_of_cal", b.CarbsPctOfCal)
+	p.ActiveKcalMin = num("active_kcal_min", b.ActiveKcalMin)
+	p.WorkoutKcalMin = num("workout_kcal_min", b.WorkoutKcalMin)
+	p.StepsMin = num("steps_min", b.StepsMin)
+	return p, missing
+}
+
+// healthProfilePut replaces the singleton. Decoding is strict and happens
+// before any store is opened (malformed JSON, unknown fields, missing
+// fields and wrong types are all DB-free 422s); domain validation is the
+// store's, mapped to 422 by writeHealthErr. No partial patch: every field
+// is required and every field is written.
+func healthProfilePut(w http.ResponseWriter, r *http.Request) {
+	var body profileBody
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&body); err != nil {
+		writeJSON(w, http.StatusUnprocessableEntity, bson.M{"detail": "invalid JSON: " + boundedDetail(err)})
+		return
+	}
+	// One object, nothing after it: a second value would be silently
+	// ignored by a single Decode.
+	if dec.More() {
+		writeJSON(w, http.StatusUnprocessableEntity, bson.M{"detail": "invalid JSON: unexpected data after the profile object"})
+		return
+	}
+	p, missing := body.profile()
+	if len(missing) > 0 {
+		writeJSON(w, http.StatusUnprocessableEntity, bson.M{"detail": "missing required field(s): " + strings.Join(missing, ", ")})
+		return
+	}
+	store, err := healthStore()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, bson.M{"detail": "MONGODB_URI not set"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	stored, err := store.UpdateProfile(ctx, p)
+	if err != nil {
+		writeHealthErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, bson.M{"ok": true, "profile": stored})
 }

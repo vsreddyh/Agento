@@ -43,6 +43,7 @@
     "*correct_food*": "ask",
     "*correct_sleep*": "ask",
     "*correct_workout*": "ask",
+    "*update_health_profile*": "ask",
     "*log_transaction*": "ask",
     "*restore_transactions*": "ask",
     "*update_budget*": "ask",

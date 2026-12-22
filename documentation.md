@@ -48,7 +48,7 @@ The stack runs a health/domain API, an nginx proxy, a scheduled retention job an
 
 Every public arrow goes through the proxy (`:8080`, `APP_PORT`); the published `8090` serves the same routes bare (`/poll`, `/agent/poll`, …) and is LAN/manual only.
 
-- **health-api**: Go service (`cmd/health-api/main.go`, net/http) on container port `:8000` (compose default host publish `:8001`, `HEALTH_HOST_PORT` remaps the host side). Serves sync, tasks, projects and files<!-- #584 TEMP-REMOVE (∃-Mail): , and ∃-Mail reports -->, and writes them to MongoDB.
+- **health-api**: Go service (`cmd/health-api/main.go`, net/http) on container port `:8000` (compose default host publish `:8001`, `HEALTH_HOST_PORT` remaps the host side). Serves sync, tasks, projects, files and the health profile<!-- #584 TEMP-REMOVE (∃-Mail): , and ∃-Mail reports -->, and writes them to MongoDB.
 - **proxy**: nginx single entrypoint (`:8080` compose default, `APP_PORT` remaps; `docker/proxy/nginx.conf`) — routes `/api/*`, `/health` → health-api and `/wol/*` → wol-relay. The app's one Server URL points here.
 - **retention**: one-shot retention job executing the `retention` Go binary (`cmd/retention/main.go`) via cron or on stack start.
 - **wol-relay**: token-authenticated Wake-on-LAN queue (`cmd/wol-relay/main.go`, stdlib only) on container port `:8000` (compose default host publish `:8090`, `WOL_HOST_PORT` remaps). The internet path is the proxy, not that port: `location /wol/` in `docker/proxy/nginx.conf` strips the prefix and forwards to `wol-relay:8000`, so the public routes are `GET /wol/poll` (the ESP32 long-polls), `POST /wol/wake` (a direct trigger), the laptop agent's `POST /wol/heartbeat` + `GET /wol/agent/poll`, and the one-button page at `/wol/`. Against the published port the same routes are **bare** (`GET /poll`, `POST /wake`, …): the `/wol/` prefix exists only on the proxy, so a client pointed at `APP_PORT` must include it. The host publish on `:8090` stays for LAN/manual use only; on a host behind provider NAT it is not reachable from outside and does not need to be. One pending flag per queue, 90s TTL, at most one accepted command per 2s per queue, `?wait=SECONDS` long-poll up to 25s, no storage and no database — a restart costs one lost command. `WOL_TOKEN` is the only credential; an empty one makes the binary `log.Fatal` at boot, so the container restart-loops (`Exited (1)`) instead of serving an unauthenticated relay. Clients send it as `X-Wol-Token`; `?token=` still works for a manual curl but lands in the proxy/nginx access log, so prefer the header (the page uses the URL fragment + localStorage for the same reason). The container always listens on `:8000` — compose does not pass `WOL_LISTEN` and both healthchecks hardcode `localhost:8000`, so that variable only matters when running the binary directly. On a fresh checkout with the default empty `WOL_TOKEN` the relay restart-loops and the watchdog keeps recreating it while a sibling service is up: set the token (or `hermes.sh stop`) — it never blocks the sync stack.
@@ -231,6 +231,7 @@ Domain data is managed in MongoDB (default database: `hermes`, configurable via 
 | `hc_sleep` | Health-check / Health Sync | `day` (YYYY-MM-DD, indexed), `start` (BSON Date, sync sessions only), `minutes` (whole, 1–1440), `hash` (content dedup, unique), `createdAt` — **permanent** |
 | `hc_workouts` | Health-check / Health Sync | `day` (YYYY-MM-DD, indexed), `type` (free text, lowercased+trimmed, empty → `other` — sync falls back to `Title` when `type` is empty, max 60 runes), `minutes` (whole 1–1440), `kcal?` (absent means unknown, never stored as 0; max 100000), `hash` (content dedup, unique), `createdAt` — **permanent** |
 | `hc_weight` | Health-check | `date` (YYYY-MM-DD, unique), `kg` (float, 0 < kg <= 500), `createdAt` (set once on insert, never rewritten by re-logs) — **permanent** |
+| `hc_profile` | Health-check | The health profile singleton: exactly one document `_id: "profile"` (never per-day rows) holding `weight_goal_kg` (default 65), `protein_g` `{lo,hi}` (104/143), `fat_pct_of_cal` `{lo,hi}` (25/35), `fiber_g_per_1000_kcal` (14), `carbs_pct_of_cal` `{lo,hi}` (45/65 — stored and reserved, not evaluated yet), `active_kcal_min` (300), `workout_kcal_min` (300), `steps_min` (8000). Validation: finite numbers >= 0, `lo <= hi`, percentages 0–100, plus plausibility caps (`weight_goal_kg` <= 500, `protein_g`/`fiber_g_per_1000_kcal` <= 10000, `active_kcal_min`/`workout_kcal_min` <= 100000, `steps_min` <= 1000000) — **permanent** |
 | `cookbook_ingredients` | Cookbook | `name` (unique, case-sensitive, trimmed), `note` (≤2000 bytes, trimmed, UTF-8-safe cut), `createdAt`, `updatedAt` — **permanent** |
 | `cookbook_recipes` | Cookbook | `name` (unique, case-sensitive, trimmed), `note` (≤2000 bytes, trimmed, UTF-8-safe cut), `tags[]` (≤20 entries, ≤40 bytes each, trimmed), `createdAt`, `updatedAt` — **permanent** |
 | `cookbook_cook_log` | Cookbook (retired #600) | pre-trim rows stay in Atlas untouched; nothing reads or writes them — **permanent** |
@@ -266,7 +267,7 @@ Automated data pruning is executed by the `retention` Go binary (`cmd/retention/
 |---|---|---|
 | `money_transactions` | Flagged 10 days | **Soft delete** — `delete_transactions` flags rows with `deletedAt` (recoverable via `restore_transactions`); the `ttl_deleted_at` index removes flagged rows 10 days after flagging. Unflagged rows are permanent; the retention job itself is a no-op for money |
 | `money_budgets` | Permanent | **Never expires** — rows live until `delete_budget` removes them; money retention is a no-op |
-| `hc_food_log` / `hc_days` / `hc_sleep` / `hc_workouts` / `hc_weight` | Permanent | **Never pruned** — fully permanent going forward; no TTL, no prune tool. Upgrading is gated: `EnsureSchema` refuses to boot with a non-empty frozen pre-v2 `hc_meals` (back it up or wipe it); an empty one is dropped quietly |
+| `hc_food_log` / `hc_days` / `hc_sleep` / `hc_workouts` / `hc_weight` / `hc_profile` | Permanent | **Never pruned** — fully permanent going forward; no TTL, no prune tool. Upgrading is gated: `EnsureSchema` refuses to boot with a non-empty frozen pre-v2 `hc_meals` (back it up or wipe it); an empty one is dropped quietly |
 | `cookbook_*` | Permanent | **Never pruned** |
 <!-- #584 TEMP-REMOVE (∃-Mail): reports retention row.
 | `reports` (#365) | > 7 days, conditional | Pruned when `createdAt < today - 7d AND read AND NOT starred` — unread/starred never pruned |
@@ -310,6 +311,24 @@ Agento Android App ──POST /api/health/sync──► proxy (:8080 compose def
 > 2. Re-grant Health Connect permissions in Agento (grants are per-package).
 > 3. Confirm hourly syncs arrive, then **uninstall Health Gateway** to stop its worker and avoid double-syncs.
 
+### Health targets (profile)
+
+Daily targets are server-side data, not app constants: one `hc_profile`
+singleton holds the weight goal, the protein and fat bands (grams and percent
+of calories respectively), the fiber rate (g per 1000 kcal), the reserved
+carbs band (percent of calories, stored but not evaluated yet) and the
+active-kcal, workout-kcal and steps minimums — defaults, fields and validation are in the
+[collection table](#remote-mongodb--storage-model). The app's Settings →
+Health card edits it through `GET`/`PUT /api/health/profile` even without a
+Health Connect grant, and refetches after saving; the app no longer hardcodes
+`HEALTH_*` target constants. The health-check MCP's `daily_summary` evaluates
+the profile server-side into that day's targets, status and display strings,
+so every client sees the same numbers: missing data still reads as unknown
+(`null`), a day with only some macros logged stays a partial lower bound, and
+activity targets expose both the configured minimum and the derived all-time
+personal record. Auto-adjusting the profile from history is future work
+(#671).
+
 ---
 
 ## Android App API
@@ -319,6 +338,7 @@ The custom Android app (`android/agento/`) uses ONE Server URL + Password — th
 | Route | Purpose |
 |---|---|
 | `POST /api/health/sync` | Health Connect batch upsert |
+| `GET /api/health/profile`, `PUT /api/health/profile` | The health profile singleton. `PUT` takes the profile fields directly, validates them like the MCP tool (finite numbers >= 0, `lo <= hi`, percentages 0–100, plausibility caps: weight <= 500, protein/fiber <= 10000, active/workout kcal <= 100000, steps <= 1000000) and returns `{"ok":true,"profile":{…}}`. The app's Settings → Health card edits it outside the Health Connect gate and refetches after saving |
 | `/api/tasks`, `/api/tasks/batch`, `/api/tasks/mutations`, `/api/tasks/changes` | Task CRUD, batch, audit log and change counter |
 | `/api/projects`, `POST /api/projects/reorder`, `POST /api/projects/move` | Project board CRUD + manual order (full-section rewrite, single-row move). health-api also runs the snooze ticker: every 30s it flips due `Paused` rows (`snoozeAt - 1m`) to `Ongoing` and clears `snoozeAt`, so the transition is server-owned and shared by every client |
 | `/api/files`, `/api/files/upload`, `/api/files/download`, `DELETE /api/files/delete?path=<relative file>` | The Files tab shelf over `exports/` (delete removes one file; folders, escapes and missing rows are named refusals) |

@@ -2,7 +2,7 @@
 //
 //	money         soft-deleted — no-op (flagged rows vanish from ledger reads at once;
 //	              the ttl_deleted_at index removes them 10 days after flagging)
-//	health-check  permanent — no-op (all five collections; no TTL, no prune tool)
+//	health-check  permanent — no-op (all six collections, including the hc_profile singleton; no TTL, no prune tool)
 //	cookbook      permanent — no-op
 //	#584 TEMP-REMOVE (∃-Mail): reports read+unstarred pruning disabled,
 //	stored reports left as-is; restore on revert

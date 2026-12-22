@@ -92,10 +92,12 @@ workspace/portals + workspace/portfolio-resume stay on disk, orphaned (retired s
    installed by `init`, also runs on every `start`. money is soft-deleted (flagged
    rows vanish from ledger reads at once; the `ttl_deleted_at` index removes them 10
    days after flagging; unflagged rows are permanent);
-   health-check is fully permanent going forward (all five collections —
-   no prune tool, no TTL, retention is a no-op). First run of the v2 binary
-   refuses to boot with a non-empty frozen pre-v2 `hc_meals` collection
-   via `EnsureSchema`, so upgrading needs a wipe/backup there first;
+   health-check is fully permanent going forward (all six collections:
+   hc_food_log, hc_weight, hc_days, hc_sleep, hc_workouts and the
+   hc_profile singleton — no prune tool, no TTL, retention is a no-op).
+   First run of the v2 binary refuses to boot with a non-empty frozen pre-v2
+   `hc_meals` collection via `EnsureSchema`, so upgrading needs a wipe/backup
+   there first;
    cookbook is
    permanent;<!-- #584 TEMP-REMOVE (∃-Mail): reports pruning disabled, data left as-is — reports (∃-Mail) pruned read+unstarred >7d (never unread/starred); -->
    task_mutations prunes entries >90d.
@@ -162,6 +164,8 @@ workspace/portals + workspace/portfolio-resume stay on disk, orphaned (retired s
 - App API: `health-api` (`cmd/health-api`) on `:8001` compose default
   (`HEALTH_HOST_PORT` remaps), single-password `PASSWORD`; the proxy (`:8080`,
   `APP_PORT` remaps) is the app's one URL and routes `/api/*` + `/health`.
+  The health profile singleton is served at `GET`/`PUT /api/health/profile`
+  and is where daily health targets come from (`daily_summary` resolves it).
   health-api also owns the project-snooze ticker (an in-process goroutine, not
   a container): a `Paused` project with `snoozeAt` wakes to `Ongoing` at
   `snoozeAt - 1m` and is stamped with `snoozeFiredAt`, so the transition is

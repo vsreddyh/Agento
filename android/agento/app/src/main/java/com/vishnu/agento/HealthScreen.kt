@@ -3,9 +3,10 @@ package com.vishnu.agento
 /**
  * Health section (#632 Phase D): today cards over the Phase C
  * daily-summary endpoint, plus sync status from the shared view model.
- * Targets live here, next to the UI that states them: weight 65 kg,
- * protein 1.6–2.2 g/kg (104–143 g), fiber 14 g per 1000 kcal, fat
- * 25–35 % of calories. Missing data reads as not-logged, never zero.
+ * No targets are hardcoded here: the server resolves them from the
+ * health profile (edited in Settings → Health, or by the agent) and
+ * ships the display strings inside daily-summary. Missing data reads as
+ * not-logged, never zero.
  */
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -34,14 +35,6 @@ import top.yukonga.miuix.kmp.basic.SmallTopAppBar
 import top.yukonga.miuix.kmp.basic.Text as MiuixText
 import top.yukonga.miuix.kmp.basic.TextButton as MiuixTextButton
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-
-/** Target weight, kg (chat contract). */
-internal const val HEALTH_TARGET_KG = 65.0
-/** Protein target band for 65 kg at 1.6–2.2 g/kg, grams. */
-internal const val HEALTH_PROTEIN_LO = 104.0
-internal const val HEALTH_PROTEIN_HI = 143.0
-/** Fiber grams per 1000 kcal eaten. */
-internal const val HEALTH_FIBER_PER_1000_KCAL = 14.0
 
 @Composable
 internal fun HealthScreen(
@@ -293,39 +286,64 @@ internal fun HealthScreen(
                     )
                     HealthLine(
                         label = "Active out",
-                        value = d.activeKcal?.let { "${whole(it)} kcal" },
+                        value = d.activeKcal?.let {
+                            "${whole(it)} kcal" + targetSuffix(d.targets?.activeKcal?.display)
+                        },
                     )
                     HealthLine(
                         label = "Workout out",
-                        value = d.workoutKcal?.let { "${whole(it)} kcal" },
+                        value = d.workoutKcal?.let {
+                            "${whole(it)} kcal" + targetSuffix(d.targets?.workoutKcal?.display)
+                        },
                     )
-                    HealthLine(label = "Steps", value = d.steps?.let { "$it" })
+                    HealthLine(
+                        label = "Steps",
+                        value = d.steps?.let { "$it" + targetSuffix(d.targets?.steps?.display) },
+                    )
                 }
-                // Protein, fiber, fat and carbs against the chat targets.
-                // Each carries the partial-macro warning when fewer foods
-                // logged it than the day holds — every macro total is a
-                // lower bound, not just protein.
+                // Protein, fiber, fat and carbs as measured. Target
+                // parentheticals are the server's resolved display strings
+                // (absent on old servers, so nothing is fabricated). Each
+                // carries the partial-macro warning when fewer foods logged
+                // it than the day holds — every macro total is a lower
+                // bound, not just protein. Fat is special: its calorie-share
+                // percentage and target band are withheld when the kcal
+                // total is partial too (the server nils fat.display then).
                 HealthCard(title = "Protein & fiber") {
                     HealthLine(
                         label = "Protein",
-                        value = d.proteinG?.let { "${whole(it)} g (target ${HEALTH_PROTEIN_LO.toLong()}–${HEALTH_PROTEIN_HI.toLong()} g)" },
+                        value = d.proteinG?.let { g ->
+                            "${whole(g)} g" + targetSuffix(d.targets?.protein?.display)
+                        },
                         note = partialNote(d.proteinCount, d.foodCount, d.proteinG != null),
                     )
-                    val fiberTarget = d.calIn?.let { HEALTH_FIBER_PER_1000_KCAL * it / 1000.0 }
                     HealthLine(
                         label = "Fiber",
                         value = d.fiberG?.let { g ->
-                            "${whole(g)} g" + (fiberTarget?.let { " (target ~${whole(it)} g)" } ?: "")
+                            "${whole(g)} g" + targetSuffix(d.targets?.fiber?.display)
                         },
                         note = partialNote(d.fiberCount, d.foodCount, d.fiberG != null),
                     )
                     HealthLine(
                         label = "Fat",
+                        // The current percentage is measured from the day's
+                        // intake, so it stays app-side; the target band is
+                        // the server's. Both are withheld while the calorie
+                        // total is a lower bound (see fatLineValue).
                         value = d.fatG?.let { fat ->
-                            val pct = d.calIn?.takeIf { it > 0 }?.let { fat * 9 / it * 100 }
-                            "${whole(fat)} g" + (pct?.let { " (~${whole(it)}% of cal, target 25–35%)" } ?: "")
+                            fatLineValue(
+                                fatG = fat,
+                                calIn = d.calIn,
+                                targetDisplay = d.targets?.fat?.display,
+                                kcalPartial = caloriesPartial(d.kcalCount, d.foodCount),
+                            )
                         },
-                        note = partialNote(d.fatCount, d.foodCount, d.fatG != null),
+                        note = fatLineNote(
+                            fatCount = d.fatCount,
+                            foodCount = d.foodCount,
+                            hasFatTotal = d.fatG != null,
+                            kcalCount = d.kcalCount,
+                        ),
                     )
                     HealthLine(
                         label = "Carbs",
@@ -333,15 +351,14 @@ internal fun HealthScreen(
                         note = partialNote(d.carbsCount, d.foodCount, d.carbsG != null),
                     )
                 }
-                // Weight against the 65 kg target.
+                // Weight as measured; the target line (with its delta) is
+                // already resolved server-side, so no arithmetic here.
                 HealthCard(title = "Weight") {
                     HealthLine(
                         label = "Today",
-                        value = d.weightKg?.let {
-                            val delta = it - HEALTH_TARGET_KG
-                            val sign = if (delta >= 0) "+" else ""
-                            val kg = "%.1f".format(java.util.Locale.US, it)
-                            "$kg kg (target ${HEALTH_TARGET_KG.toLong()} kg, $sign${"%.1f".format(java.util.Locale.US, delta)})"
+                        value = d.weightKg?.let { kg ->
+                            "${"%.1f".format(java.util.Locale.US, kg)} kg" +
+                                targetSuffix(d.targets?.weight?.display)
                         },
                     )
                 }
@@ -398,9 +415,66 @@ private fun partialNote(count: Long?, foodCount: Long, hasTotal: Boolean): Strin
     }
 }
 
+/** The logged-kcal count when the day's calorie total is a lower bound
+ * (fewer foods logged kcal than the day holds), else null. This is the
+ * server's own partial rule for `macro_counts.kcal`; a null count means
+ * an old server, read as complete. */
+internal fun partialKcalCount(kcalCount: Long?, foodCount: Long): Long? =
+    kcalCount?.takeIf { it < foodCount }
+
+/** Whether the calorie denominator is partial, i.e. the day's kcal total
+ * is a lower bound (see [partialKcalCount]). */
+internal fun caloriesPartial(kcalCount: Long?, foodCount: Long): Boolean =
+    partialKcalCount(kcalCount, foodCount) != null
+
+/** Fat line value: the measured grams, plus the app-side share of
+ * calories and the server's fat target band only while the calorie
+ * denominator is complete. A partial kcal total makes the percentage a
+ * lower-bound ratio rather than a share of the day, so both are withheld
+ * for server parity (its fat display is nil whenever kcal is partial);
+ * the measured grams always stay. */
+internal fun fatLineValue(
+    fatG: Double,
+    calIn: Double?,
+    targetDisplay: String?,
+    kcalPartial: Boolean,
+): String {
+    val pct = if (kcalPartial) null else calIn?.takeIf { it > 0 }?.let { fatG * 9 / it * 100 }
+    val parts = buildList {
+        if (pct != null) add("~${whole(pct)}% of cal")
+        if (!kcalPartial) {
+            targetDisplay?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+        }
+    }
+    return "${whole(fatG)} g" + if (parts.isEmpty()) "" else " (${parts.joinToString(", ")})"
+}
+
+/** Fat line note: the usual partial-macro warning, extended (never
+ * duplicated) with a partial-calories caveat when the kcal total is a
+ * lower bound and a fat total is shown, since the % of cal is then not
+ * definitive. With no fat total the existing note behavior is unchanged. */
+internal fun fatLineNote(
+    fatCount: Long?,
+    foodCount: Long,
+    hasFatTotal: Boolean,
+    kcalCount: Long?,
+): String? {
+    val macro = partialNote(fatCount, foodCount, hasFatTotal)
+    val partialKcal = partialKcalCount(kcalCount, foodCount)
+    if (!hasFatTotal || partialKcal == null) return macro
+    val calories =
+        "Partial calories — $partialKcal of $foodCount foods logged kcal, so fat % of cal isn't definitive."
+    return if (macro == null) calories else "$macro $calories"
+}
+
 /** Whole-unit display: halves round like the server's tenth-rounded
  * totals instead of truncating (toLong understates by up to ~1 unit). */
 private fun whole(v: Double): Long = kotlin.math.round(v).toLong()
+
+/** `" (display)"` for a server-resolved target line, empty when the server
+ * sent none (old servers omit targets entirely). */
+private fun targetSuffix(display: String?): String =
+    display?.trim()?.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""
 
 /** Served-day label ("30 Nov"); raw ISO on the way out if unparseable. */
 private fun formatHealthDay(day: String): String =

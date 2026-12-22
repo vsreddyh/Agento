@@ -2,14 +2,20 @@ package main
 
 // DB-free paths of the health read routes (#632 Phase C): auth, method
 // dispatch and window validation fail before any store is opened, so these
-// hold without MONGODB_URI. Reads themselves go through the shared
-// healthcheck store (live round-trip below skips without MONGODB_URI).
+// hold without MONGODB_URI. The profile singleton (#668) adds strict JSON
+// decode tests on the same rule. Reads themselves go through the shared
+// healthcheck store (live round-trips below skip without MONGODB_URI).
 
 import (
+	"agento/internal/mongo"
+	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
+	stdsync "sync"
 	"testing"
 )
 
@@ -154,5 +160,221 @@ func TestHealthReadsRoundTrip(t *testing.T) {
 	// case-insensitive match.
 	if sb, s := echo("/api/health/food?start=1999-01-01&end=1999-01-02&sort_by=kcal&sort=DESC"); sb != "kcal" || s != "desc" {
 		t.Fatalf("DESC echo: got %q/%q, want kcal/desc", sb, s)
+	}
+}
+
+// validProfileJSON is a complete PUT body: every field, bands with both
+// ends. The strict-decode tests below mutate one thing at a time from it.
+const validProfileJSON = `{"weight_goal_kg":65,` +
+	`"protein_g":{"lo":104,"hi":143},` +
+	`"fat_pct_of_cal":{"lo":25,"hi":35},` +
+	`"fiber_g_per_1000_kcal":14,` +
+	`"carbs_pct_of_cal":{"lo":45,"hi":65},` +
+	`"active_kcal_min":300,"workout_kcal_min":300,"steps_min":8000}`
+
+// healthProfileCall drives the profile handler directly, like
+// healthReadReq does for the reads.
+func healthProfileCall(t *testing.T, method, body string, auth bool) *httptest.ResponseRecorder {
+	t.Helper()
+	t.Setenv("PASSWORD", "test-secret-12345678")
+	var rdr io.Reader
+	if body != "" {
+		rdr = strings.NewReader(body)
+	}
+	req := httptest.NewRequest(method, "/api/health/profile", rdr)
+	if auth {
+		req.Header.Set("Authorization", "Bearer test-secret-12345678")
+	}
+	w := httptest.NewRecorder()
+	healthProfile(w, req)
+	return w
+}
+
+// Both verbs are authed: no token 401s before method or body is looked at.
+func TestHealthProfileRequiresAuth(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPut} {
+		if w := healthProfileCall(t, method, "", false); w.Code != http.StatusUnauthorized {
+			t.Fatalf("%s without token: got %d, want 401", method, w.Code)
+		}
+	}
+}
+
+func TestHealthProfileRejectsMethod(t *testing.T) {
+	for _, method := range []string{http.MethodPost, http.MethodPatch, http.MethodDelete} {
+		w := healthProfileCall(t, method, "", true)
+		if w.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("%s: got %d, want 405", method, w.Code)
+		}
+		if !strings.Contains(w.Body.String(), "method not allowed") {
+			t.Fatalf("%s: 405 must say method not allowed, got %s", method, w.Body.String())
+		}
+	}
+}
+
+// The PUT body is strict: malformed JSON, unknown fields, missing fields
+// (nested band ends included), wrong types and trailing data are 422s with
+// a detail, all before any store is opened.
+func TestHealthProfilePutStrictDecode(t *testing.T) {
+	trim := func(s string) string { return strings.TrimSuffix(s, "}") }
+	cases := []struct {
+		name, body, want string
+	}{
+		{"malformed", `{oops`, "invalid JSON"},
+		{"empty", ``, "invalid JSON"},
+		{"unknown field", trim(validProfileJSON) + `,"bogus":1}`, "unknown field"},
+		{"missing field", strings.Replace(validProfileJSON, `"fiber_g_per_1000_kcal":14,`, "", 1), "fiber_g_per_1000_kcal"},
+		{"wrong scalar type", strings.Replace(validProfileJSON, `"weight_goal_kg":65`, `"weight_goal_kg":"65"`, 1), "weight_goal_kg"},
+		{"missing band end", strings.Replace(validProfileJSON, `"protein_g":{"lo":104,"hi":143}`, `"protein_g":{"lo":104}`, 1), "protein_g.hi"},
+		{"wrong band type", strings.Replace(validProfileJSON, `"fat_pct_of_cal":{"lo":25,"hi":35}`, `"fat_pct_of_cal":{"lo":25,"hi":"35"}`, 1), "fat_pct_of_cal"},
+		{"trailing data", validProfileJSON + `{}`, "unexpected data"},
+	}
+	for _, tc := range cases {
+		w := healthProfileCall(t, http.MethodPut, tc.body, true)
+		if w.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s: got %d (%s), want 422", tc.name, w.Code, w.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s: bad JSON body: %v", tc.name, err)
+		}
+		detail, _ := out["detail"].(string)
+		if detail == "" {
+			t.Fatalf("%s: 422 must carry a detail, got %s", tc.name, w.Body.String())
+		}
+		if !strings.Contains(detail, tc.want) {
+			t.Fatalf("%s: detail %q must mention %q", tc.name, detail, tc.want)
+		}
+	}
+}
+
+// Without Mongo the handler still gates on the store after a clean decode:
+// GET and a fully valid PUT both answer 500 MONGODB_URI not set, never a
+// silent 200. Skipped when a URI is configured so this can never touch a
+// live profile.
+func TestHealthProfileWithoutStore(t *testing.T) {
+	if os.Getenv("MONGODB_URI") != "" {
+		t.Skip("MONGODB_URI set: would reach a live store")
+	}
+	for _, tc := range []struct{ method, body string }{
+		{http.MethodGet, ""},
+		{http.MethodPut, validProfileJSON},
+	} {
+		w := healthProfileCall(t, tc.method, tc.body, true)
+		if w.Code != http.StatusInternalServerError {
+			t.Fatalf("%s: got %d (%s), want 500", tc.method, w.Code, w.Body.String())
+		}
+		if !strings.Contains(w.Body.String(), "MONGODB_URI not set") {
+			t.Fatalf("%s: 500 must name the missing URI, got %s", tc.method, w.Body.String())
+		}
+	}
+}
+
+// Live profile round-trip through the HTTP handlers, against its own
+// throwaway database (the shared store is reset to read it, then reset
+// again so later tests reconnect from their own env). Skips without
+// MONGODB_URI like the reads round-trip above.
+func TestHealthProfileRoundTrip(t *testing.T) {
+	uri := os.Getenv("MONGODB_URI")
+	if uri == "" {
+		t.Skip("MONGODB_URI not set")
+	}
+	const dbName = "healthapi_profile_test"
+	t.Setenv("MONGODB_URI", uri)
+	t.Setenv("MONGODB_DB", dbName)
+	t.Setenv("PASSWORD", "test-secret-12345678")
+	hcStoreOnce = stdsync.Once{}
+	hcStore = nil
+	defer func() {
+		hcStoreOnce = stdsync.Once{}
+		hcStore = nil
+	}()
+	c, err := mongo.ConnectURI(uri)
+	if err != nil {
+		t.Skipf("mongo unreachable: %v", err)
+	}
+	defer func() {
+		_ = c.Database(dbName).Drop(context.Background())
+	}()
+
+	do := func(method, body string) (int, map[string]any) {
+		t.Helper()
+		w := healthProfileCall(t, method, body, true)
+		var out map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s: bad JSON: %v (%s)", method, err, w.Body.String())
+		}
+		return w.Code, out
+	}
+	profileOf := func(out map[string]any) map[string]any {
+		t.Helper()
+		p, ok := out["profile"].(map[string]any)
+		if !ok {
+			t.Fatalf("no profile envelope: %v", out)
+		}
+		return p
+	}
+
+	// Absent profile reads as the rollout defaults, with no invented
+	// updated_at.
+	code, out := do(http.MethodGet, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET defaults: got %d (%v)", code, out)
+	}
+	p := profileOf(out)
+	if p["weight_goal_kg"] != float64(65) || p["steps_min"] != float64(8000) {
+		t.Fatalf("GET defaults: %v", p)
+	}
+	if _, ok := p["updated_at"]; ok {
+		t.Fatalf("absent profile must not invent updated_at: %v", p)
+	}
+	if _, ok := p["_id"]; ok {
+		t.Fatalf("_id must not leak: %v", p)
+	}
+
+	// PUT replaces every field and echoes the stored document with its
+	// stamp.
+	const put = `{"weight_goal_kg":70.5,` +
+		`"protein_g":{"lo":120,"hi":160},` +
+		`"fat_pct_of_cal":{"lo":20,"hi":30},` +
+		`"fiber_g_per_1000_kcal":15,` +
+		`"carbs_pct_of_cal":{"lo":40,"hi":60},` +
+		`"active_kcal_min":350,"workout_kcal_min":320,"steps_min":9000}`
+	code, out = do(http.MethodPut, put)
+	if code != http.StatusOK {
+		t.Fatalf("PUT: got %d (%v)", code, out)
+	}
+	p = profileOf(out)
+	if p["weight_goal_kg"] != 70.5 || p["steps_min"] != float64(9000) {
+		t.Fatalf("PUT echo: %v", p)
+	}
+	band, _ := p["protein_g"].(map[string]any)
+	if band["lo"] != float64(120) || band["hi"] != float64(160) {
+		t.Fatalf("PUT echo band: %v", p["protein_g"])
+	}
+	if _, ok := p["updated_at"].(string); !ok {
+		t.Fatalf("PUT echo must carry updated_at: %v", p)
+	}
+
+	// GET reads the same document back.
+	code, out = do(http.MethodGet, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET stored: got %d (%v)", code, out)
+	}
+	if p = profileOf(out); p["active_kcal_min"] != float64(350) {
+		t.Fatalf("GET stored: %v", p)
+	}
+
+	// Domain validation is the store's: a reversed band and a negative
+	// number are 422s, and nothing is stored.
+	for _, bad := range []string{
+		strings.Replace(put, `"lo":120,"hi":160`, `"lo":160,"hi":120`, 1),
+		strings.Replace(put, `"weight_goal_kg":70.5`, `"weight_goal_kg":-1`, 1),
+	} {
+		if code, out = do(http.MethodPut, bad); code != http.StatusUnprocessableEntity {
+			t.Fatalf("PUT %s: got %d (%v), want 422", bad, code, out)
+		}
+	}
+	if code, out = do(http.MethodGet, ""); code != http.StatusOK || profileOf(out)["weight_goal_kg"] != 70.5 {
+		t.Fatalf("rejected PUT must not store: %d %v", code, out)
 	}
 }

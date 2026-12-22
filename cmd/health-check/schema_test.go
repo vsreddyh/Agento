@@ -3,6 +3,7 @@ package main
 import (
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"agento/internal/healthcheck"
@@ -36,6 +37,10 @@ func TestToolInputSchemaRequired(t *testing.T) {
 		{"correct_workout", correctWorkoutInput{}, []string{"id"}},
 		{"delete_workout", deleteWorkoutInput{}, []string{"id"}},
 		{"daily_summary", dailySummaryInput{}, nil},
+		{"get_health_profile", getHealthProfileInput{}, nil},
+		{"update_health_profile", profileInput{}, []string{
+			"weight_goal_kg", "protein_g", "fat_pct_of_cal", "fiber_g_per_1000_kcal",
+			"carbs_pct_of_cal", "active_kcal_min", "workout_kcal_min", "steps_min"}},
 	}
 
 	for _, c := range cases {
@@ -68,23 +73,25 @@ func TestToolInputSchemaRequired(t *testing.T) {
 // schema and not required.
 func TestOptionalFieldsAreStillDocumented(t *testing.T) {
 	optional := map[string][]string{
-		"log_food":        {"qty", "kcal", "protein", "carbs", "fat", "fiber", "note", "datetime"},
-		"get_food":        {},
-		"list_food":       {"sort_by", "sort", "what"},
-		"correct_food":    {"what", "qty", "kcal", "protein", "carbs", "fat", "fiber", "note", "clear_macros", "datetime"},
-		"delete_food":     {"dry_run"},
-		"log_weight":      {"date"},
-		"list_weight":     {"sort_by", "sort"},
-		"delete_weight":   {"dry_run"},
-		"log_sleep":       {"date"},
-		"list_sleep":      {"sort_by", "sort"},
-		"correct_sleep":   {"minutes", "hours"},
-		"delete_sleep":    {"dry_run"},
-		"log_workout":     {"type", "kcal", "date"},
-		"list_workouts":   {"sort_by", "sort", "type"},
-		"correct_workout": {"type", "minutes", "kcal", "clear_kcal"},
-		"delete_workout":  {"dry_run"},
-		"daily_summary":   {"date"},
+		"log_food":              {"qty", "kcal", "protein", "carbs", "fat", "fiber", "note", "datetime"},
+		"get_food":              {},
+		"list_food":             {"sort_by", "sort", "what"},
+		"correct_food":          {"what", "qty", "kcal", "protein", "carbs", "fat", "fiber", "note", "clear_macros", "datetime"},
+		"delete_food":           {"dry_run"},
+		"log_weight":            {"date"},
+		"list_weight":           {"sort_by", "sort"},
+		"delete_weight":         {"dry_run"},
+		"log_sleep":             {"date"},
+		"list_sleep":            {"sort_by", "sort"},
+		"correct_sleep":         {"minutes", "hours"},
+		"delete_sleep":          {"dry_run"},
+		"log_workout":           {"type", "kcal", "date"},
+		"list_workouts":         {"sort_by", "sort", "type"},
+		"correct_workout":       {"type", "minutes", "kcal", "clear_kcal"},
+		"delete_workout":        {"dry_run"},
+		"daily_summary":         {"date"},
+		"get_health_profile":    {},
+		"update_health_profile": {},
 	}
 	inputs := map[string]any{
 		"log_food": logFoodInput{}, "get_food": foodIDInput{},
@@ -95,7 +102,8 @@ func TestOptionalFieldsAreStillDocumented(t *testing.T) {
 		"correct_sleep": correctSleepInput{}, "delete_sleep": deleteSleepInput{},
 		"log_workout": logWorkoutInput{}, "list_workouts": listWorkoutsInput{},
 		"correct_workout": correctWorkoutInput{}, "delete_workout": deleteWorkoutInput{},
-		"daily_summary": dailySummaryInput{},
+		"daily_summary":      dailySummaryInput{},
+		"get_health_profile": getHealthProfileInput{}, "update_health_profile": profileInput{},
 	}
 
 	for tool, names := range optional {
@@ -153,6 +161,48 @@ func TestSortEnumsPublished(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A profile band is a range, not a pair of independent numbers: both ends
+// are required in the nested schema, so lo-only or hi-only is rejected
+// before the handler (and before the store's lo <= hi check).
+func TestHealthProfileBandsRequireBothEnds(t *testing.T) {
+	schema := schemaFor(t, profileInput{})
+	for _, field := range []string{"protein_g", "fat_pct_of_cal", "carbs_pct_of_cal"} {
+		prop, ok := schema.Properties[field]
+		if !ok {
+			t.Fatalf("%s missing from schema", field)
+		}
+		band := derefSchema(t, schema, prop)
+		got := slices.Clone(band.Required)
+		slices.Sort(got)
+		if want := []string{"hi", "lo"}; !slices.Equal(got, want) {
+			t.Errorf("%s required = %v, want %v", field, got, want)
+		}
+		for _, name := range []string{"lo", "hi"} {
+			if _, ok := band.Properties[name]; !ok {
+				t.Errorf("%s.%s missing from nested schema", field, name)
+			}
+		}
+	}
+}
+
+// derefSchema follows a local $ref to its $defs entry; an already-inlined
+// schema is returned as-is.
+func derefSchema(t *testing.T, root, s *jsonschema.Schema) *jsonschema.Schema {
+	t.Helper()
+	if s.Ref == "" {
+		return s
+	}
+	name, ok := strings.CutPrefix(s.Ref, "#/$defs/")
+	if !ok {
+		t.Fatalf("unexpected ref %q", s.Ref)
+	}
+	def, ok := root.Defs[name]
+	if !ok {
+		t.Fatalf("ref %q has no $defs entry", s.Ref)
+	}
+	return def
 }
 
 // Dry-run is a pointer so nil means dry run: every delete defaults safe.

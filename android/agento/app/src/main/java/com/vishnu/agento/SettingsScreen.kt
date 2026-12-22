@@ -359,6 +359,11 @@ internal fun SettingsScreen(
                     }
                     SettingSection.Health -> {
                         HealthStatusCard(state)
+                        // The shared server-side profile (#668): edited here
+                        // or by the agent, same document. Above the Health
+                        // Connect readiness gate, so it works even when
+                        // Health Connect is missing or ungranted.
+                        HealthProfileCard(resumeTick = resumeTick, toasts = toasts)
 
                         // Health sync cadence (#588): the interval,
                         // Wi-Fi-only and pause controls live with the Sync

@@ -71,4 +71,111 @@ class HealthApiTest {
         assertEquals(1200.0, d.calIn!!, 0.001)
         assertEquals(1L, d.kcalCount)
     }
+
+    @Test
+    fun `parses full profile envelope`() {
+        val p = parseHealthProfile(
+            """{"ok":true,"profile":{"weight_goal_kg":65,"protein_g":{"lo":104,"hi":143},"fat_pct_of_cal":{"lo":25,"hi":35},"fiber_g_per_1000_kcal":14,"carbs_pct_of_cal":{"lo":45,"hi":65},"active_kcal_min":300,"workout_kcal_min":300,"steps_min":8000,"updated_at":"2026-12-01T00:00:00Z"}}""",
+        )
+        assertEquals(65.0, p.weightGoalKg, 0.001)
+        assertEquals(104.0, p.proteinG.lo, 0.001)
+        assertEquals(143.0, p.proteinG.hi, 0.001)
+        assertEquals(25.0, p.fatPctOfCal.lo, 0.001)
+        assertEquals(35.0, p.fatPctOfCal.hi, 0.001)
+        assertEquals(14.0, p.fiberGPer1000Kcal, 0.001)
+        assertEquals(45.0, p.carbsPctOfCal.lo, 0.001)
+        assertEquals(65.0, p.carbsPctOfCal.hi, 0.001)
+        assertEquals(300.0, p.activeKcalMin, 0.001)
+        assertEquals(300.0, p.workoutKcalMin, 0.001)
+        assertEquals(8000.0, p.stepsMin, 0.001)
+    }
+
+    @Test
+    fun `profile without a profile object throws`() {
+        for (body in listOf("""{"ok":true}""", """{"ok":true,"profile":5}""", "not json")) {
+            try {
+                parseHealthProfile(body)
+                fail("expected throw for $body")
+            } catch (_: RuntimeException) {
+            }
+        }
+    }
+
+    @Test
+    fun `profile with malformed or missing numeric throws`() {
+        try {
+            parseHealthProfile(
+                """{"ok":true,"profile":{"weight_goal_kg":"heavy","protein_g":{"lo":104,"hi":143},"fat_pct_of_cal":{"lo":25,"hi":35},"fiber_g_per_1000_kcal":14,"carbs_pct_of_cal":{"lo":45,"hi":65},"active_kcal_min":300,"workout_kcal_min":300,"steps_min":8000}}""",
+            )
+            fail("expected throw")
+        } catch (_: RuntimeException) {
+        }
+        try {
+            parseHealthProfile("""{"ok":true,"profile":{"weight_goal_kg":65}}""")
+            fail("expected throw")
+        } catch (_: RuntimeException) {
+        }
+    }
+
+    @Test
+    fun `profile json uses exact snake case keys and round-trips`() {
+        val p = HealthProfile(
+            weightGoalKg = 64.5,
+            proteinG = HealthBand(104.0, 143.0),
+            fatPctOfCal = HealthBand(25.0, 35.0),
+            fiberGPer1000Kcal = 14.0,
+            carbsPctOfCal = HealthBand(45.0, 65.0),
+            activeKcalMin = 300.0,
+            workoutKcalMin = 350.0,
+            stepsMin = 8000.0,
+        )
+        val json = healthProfileJson(p)
+        assertEquals(64.5, json.getDouble("weight_goal_kg"), 0.001)
+        assertEquals(104.0, json.getJSONObject("protein_g").getDouble("lo"), 0.001)
+        assertEquals(143.0, json.getJSONObject("protein_g").getDouble("hi"), 0.001)
+        assertEquals(25.0, json.getJSONObject("fat_pct_of_cal").getDouble("lo"), 0.001)
+        assertEquals(35.0, json.getJSONObject("fat_pct_of_cal").getDouble("hi"), 0.001)
+        assertEquals(14.0, json.getDouble("fiber_g_per_1000_kcal"), 0.001)
+        assertEquals(45.0, json.getJSONObject("carbs_pct_of_cal").getDouble("lo"), 0.001)
+        assertEquals(65.0, json.getJSONObject("carbs_pct_of_cal").getDouble("hi"), 0.001)
+        assertEquals(300.0, json.getDouble("active_kcal_min"), 0.001)
+        assertEquals(350.0, json.getDouble("workout_kcal_min"), 0.001)
+        assertEquals(8000.0, json.getDouble("steps_min"), 0.001)
+        assertEquals(
+            setOf(
+                "weight_goal_kg", "protein_g", "fat_pct_of_cal", "fiber_g_per_1000_kcal",
+                "carbs_pct_of_cal", "active_kcal_min", "workout_kcal_min", "steps_min",
+            ),
+            json.keys().asSequence().toSet(),
+        )
+        assertEquals(p, parseHealthProfile("""{"ok":true,"profile":$json}"""))
+    }
+
+    @Test
+    fun `parses day targets`() {
+        val d = parseHealthDay(
+            """{"ok":true,"day":"2026-11-30","targets":{"protein":{"display":"104-143 g","status":"ok","min":104.0,"personal_record":150.5},"fiber":{"display":null,"status":""},"fat":{"display":"","min":"x"},"weight":"nope","steps":{"min":8000}}}""",
+        )
+        val t = d.targets!!
+        assertEquals("104-143 g", t.protein!!.display)
+        assertEquals("ok", t.protein!!.status)
+        assertEquals(104.0, t.protein!!.min!!, 0.001)
+        assertEquals(150.5, t.protein!!.personalRecord!!, 0.001)
+        assertNull(t.fiber!!.display)
+        assertEquals("unknown", t.fiber!!.status)
+        assertEquals("", t.fat!!.display)
+        assertEquals("unknown", t.fat!!.status)
+        assertNull(t.fat!!.min)
+        assertNull(t.weight)
+        assertNull(t.activeKcal)
+        assertNull(t.workoutKcal)
+        assertEquals(8000.0, t.steps!!.min!!, 0.001)
+        assertNull(t.steps!!.display)
+    }
+
+    @Test
+    fun `missing targets stays null`() {
+        assertNull(parseHealthDay("""{"ok":true,"day":"2026-11-30"}""").targets)
+        assertNull(parseHealthDay("""{"ok":true,"day":"2026-11-30","targets":null}""").targets)
+    }
 }
