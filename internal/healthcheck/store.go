@@ -1740,6 +1740,12 @@ func fatTarget(day targetDay, p Profile) bson.M {
 	if !ok || cal <= 0 {
 		return out
 	}
+	// A partial calorie denominator is a lower bound, so the percentage (and
+	// any status derived from it) would be unreliable: report partial instead.
+	if partialMacro(day.macroCounts, "kcal", day.foodCount) {
+		out["status"] = targetPartial
+		return out
+	}
 	out["display"] = fmt.Sprintf("target %s–%s%% of cal", compactNum(p.FatPctOfCal.Lo), compactNum(p.FatPctOfCal.Hi))
 	if partialMacro(day.macroCounts, "fat", day.foodCount) {
 		out["status"] = targetPartial
@@ -1768,6 +1774,12 @@ func fiberTarget(day targetDay, p Profile) bson.M {
 	}
 	cal, ok := macroNum(day.totals, "kcal")
 	if !ok || cal <= 0 {
+		return out
+	}
+	// A partial calorie denominator is a lower bound, so the scaled target
+	// (and any status derived from it) would be misleading: report partial.
+	if partialMacro(day.macroCounts, "kcal", day.foodCount) {
+		out["status"] = targetPartial
 		return out
 	}
 	want := p.FiberGPer1000Kcal * cal / 1000

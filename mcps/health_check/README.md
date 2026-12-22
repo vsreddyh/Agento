@@ -25,7 +25,9 @@ collections.
   `fiber_g_per_1000_kcal` (14), `carbs_pct_of_cal` `{lo,hi}` (45/65, stored
   and reserved — not evaluated yet), `active_kcal_min` (300),
   `workout_kcal_min` (300), `steps_min` (8000). Validation: finite numbers
-  >= 0, `lo <= hi`, percentages 0–100.
+  >= 0, `lo <= hi`, percentages 0–100, plus plausibility caps
+  (`weight_goal_kg` <= 500, `protein_g`/`fiber_g_per_1000_kcal` <= 10000,
+  `active_kcal_min`/`workout_kcal_min` <= 100000, `steps_min` <= 1000000).
 
 Dedup hashes live on top-level docs with scalar unique indexes: unique
 multikey indexes do not enforce on this cluster (probed), so sessions and

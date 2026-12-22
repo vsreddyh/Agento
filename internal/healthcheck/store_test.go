@@ -814,8 +814,11 @@ func TestDailySummaryTargetsDefaultProfile(t *testing.T) {
 	wantActivity(t, sum, "steps", targetUnder, "min 8000 steps", 8000, 9000.0)
 }
 
-// Partial macro totals are lower bounds: the status stays "partial" (with
-// the target display) even when the logged value alone would read over/in.
+// Partial macro totals are lower bounds: the status stays "partial" even
+// when the logged value alone would read over/in. For calorie-scaled targets
+// (fat, fiber) a partial calorie denominator is itself a lower bound, so the
+// display is dropped too: the "tea" food logs no macros, making kcal partial.
+// Protein is a plain gram band, so it keeps its target display.
 func TestDailySummaryTargetsPartialMacros(t *testing.T) {
 	s := testStore(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -842,8 +845,43 @@ func TestDailySummaryTargetsPartialMacros(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantTarget(t, sum, "protein", targetPartial, "target 104–143 g")
-	wantTarget(t, sum, "fat", targetPartial, "target 25–35% of cal")
-	wantTarget(t, sum, "fiber", targetPartial, "target ~28 g")
+	wantTarget(t, sum, "fat", targetPartial, nil)
+	wantTarget(t, sum, "fiber", targetPartial, nil)
+}
+
+// Regression: a complete fat/fiber numerator against a partial calorie
+// denominator must not produce a definitive status. Food A logs kcal+fat+
+// fiber, food B logs only fat+fiber, so fat/fiber counts equal foodCount but
+// kcal is a lower bound. The old code read fat 100 g of 2000 kcal as 45%
+// (over) and fiber 30 g against ~28 g (in).
+func TestDailySummaryTargetsPartialCalorieDenominator(t *testing.T) {
+	s := testStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	day := "2026-11-06"
+	wipeTargetHistory(t, s, ctx)
+	cleanProfile(t, s, ctx)
+	cleanTargetDay(t, s, ctx, day)
+	defer func() {
+		cleanTargetDay(t, s, ctx, day)
+		cleanProfile(t, s, ctx)
+	}()
+
+	dt, _ := time.Parse(time.RFC3339, "2026-11-06T12:00:00Z")
+	if _, err := s.LogFood(ctx, day, dt, "food-a", "",
+		map[string]float64{"kcal": 2000, "fat": 90, "fiber": 10}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LogFood(ctx, day, dt, "food-b", "",
+		map[string]float64{"fat": 10, "fiber": 20}, ""); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := s.DailySummary(ctx, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTarget(t, sum, "fat", targetPartial, nil)
+	wantTarget(t, sum, "fiber", targetPartial, nil)
 }
 
 // An empty day leaves every target unmeasured (nil display, unknown), but

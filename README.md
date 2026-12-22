@@ -203,7 +203,7 @@ go run ./cmd/mongo aggregate money_transactions '[{"$group":{"_id":"$category","
 
 Data lifecycle is governed by the `retention` Go binary (`cmd/retention/main.go`, `scripts/retention.sh run`):
 - `money_transactions`: **Permanent until flagged** (unflagged rows never expire; `delete_transactions` flags, flagged rows TTL away 10 days after flagging).
-- `hc_food_log`, `hc_days`, `hc_sleep`, `hc_workouts`, `hc_weight`, `hc_profile`: **Permanent retention** (never expires, never pruned; only explicit deletes remove rows — by id, except `delete_weight` by date).
+- `hc_food_log`, `hc_days`, `hc_sleep`, `hc_workouts`, `hc_weight`, `hc_profile`: **Permanent retention** (never expires, never pruned; the only explicit deletes are by id for food/sleep/workouts and by date for weight; `hc_days` is upserted per date, and `hc_profile` is a singleton with no delete — it is replaced whole through `update_health_profile` / `PUT /api/health/profile`).
 - `cookbook_ingredients`, `cookbook_recipes`, `cookbook_cook_log`: **Permanent retention** (never pruned).
 <!-- #584 TEMP-REMOVE (∃-Mail): reports retention bullet.
 - `reports` (∃-Mail): purges records where `createdAt < today - 7d AND read AND NOT starred` — unread and starred are never pruned.
