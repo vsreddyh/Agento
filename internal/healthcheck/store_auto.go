@@ -404,9 +404,13 @@ func weightResolved(p Profile, hist targetHistory) float64 {
 }
 
 // activityResolved is a minimum-style target threshold. The configured min is
-// always a floor: the auto baseline is max(min, median of the window's daily
-// values), and gains moves from there toward the all-time record (never past
-// it). Manual keeps the configured minimum exactly.
+// an unconditional floor: the auto baseline is max(min, median of the window's
+// daily values). Gains moves from that baseline toward the all-time personal
+// record and never pushes past it while the baseline is at or below the
+// record; when the floor (or the median) is above the record, the floor/base
+// wins and the resolved target may exceed it. The record stays the all-time
+// best observed day -- an informational ceiling on the curve, not on the
+// floor. Manual keeps the configured minimum exactly.
 func activityResolved(mode string, min float64, values []float64, pr *float64) float64 {
 	mode = targetMode(mode)
 	if mode == ModeManual {

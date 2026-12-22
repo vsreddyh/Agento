@@ -72,6 +72,45 @@ func TestMedian(t *testing.T) {
 	}
 }
 
+// The configured minimum is an unconditional floor even above the all-time
+// record: the gains curve only runs toward a record it has headroom under, so
+// a floor (or a window median) above the record wins and the target may exceed
+// it. The record itself is never moved -- it stays the all-time best day.
+func TestActivityResolvedFloorWinsAboveRecord(t *testing.T) {
+	pr := fptr(80)
+	for _, c := range []struct {
+		name   string
+		mode   string
+		min    float64
+		values []float64
+		want   float64
+	}{
+		{"gains floor above record", ModeAutoGains, 100, []float64{80, 70}, 100},
+		{"maintain floor above record", ModeAutoMaintain, 100, []float64{80, 70}, 100},
+		{"gains median above record", ModeAutoGains, 50, []float64{90}, 90},
+		{"gains below record stays under it", ModeAutoGains, 50, []float64{70, 72}, round1(logGainTarget(71, 80, 2))},
+	} {
+		if got := activityResolved(c.mode, c.min, c.values, pr); got != c.want {
+			t.Fatalf("%s: activityResolved(%s, %v, %v, 80) = %v, want %v",
+				c.name, c.mode, c.min, c.values, got, c.want)
+		}
+	}
+
+	// With headroom the curve stays at or under the record and reaches it
+	// exactly at 30 observations.
+	values := make([]float64, 0, historyDays)
+	for n := 1; n <= historyDays; n++ {
+		values = append(values, 71)
+		got := activityResolved(ModeAutoGains, 50, values, pr)
+		if got > *pr {
+			t.Fatalf("%d observations: target %v passed the record %v", n, got, *pr)
+		}
+		if n == historyDays && got != *pr {
+			t.Fatalf("30 observations must reach the record: got %v want %v", got, *pr)
+		}
+	}
+}
+
 // --- database tests -----------------------------------------------------
 
 // cleanTargetWindow removes every row the 30-day history window can read.

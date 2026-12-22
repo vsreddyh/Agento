@@ -208,6 +208,36 @@ type profileInput struct {
 // and naming it keeps the schema test able to assert that it stays empty.
 type getHealthProfileInput struct{}
 
+// validateProfileModesInput rejects a modes object with a missing value. The
+// fields are plain strings, so an absent key and an explicit "" are the same
+// value; without this check the store's NormalizeModes would read "" as
+// manual and silently store a mode the caller never sent (the REST endpoint
+// rejects the same payload with 422 missing modes.<key>). Unknown non-empty
+// values are left to the store's ValidateProfile, which is where "auto" is
+// rejected. nil modes is fine: it means the legacy all-manual payload.
+func validateProfileModesInput(m *profileModesInput) error {
+	if m == nil {
+		return nil
+	}
+	for _, v := range []struct {
+		name string
+		val  string
+	}{
+		{"weight", m.Weight},
+		{"protein", m.Protein},
+		{"fat", m.Fat},
+		{"fiber", m.Fiber},
+		{"active_kcal", m.ActiveKcal},
+		{"workout_kcal", m.WorkoutKcal},
+		{"steps", m.Steps},
+	} {
+		if strings.TrimSpace(v.val) == "" {
+			return fmt.Errorf("modes.%s is required (manual|auto_maintain|auto_gains)", v.name)
+		}
+	}
+	return nil
+}
+
 func dayOf(date string) string {
 	// Trimmed: whitespace-only counts as absent (today), like every other
 	// optional date in this PR — never a "bad date ''" rejection.
@@ -496,6 +526,9 @@ func main() {
 	mcp.AddTool(s, &mcp.Tool{Name: "update_health_profile",
 		Description: "FULL REPLACEMENT of the singleton health profile shared by the app and the agent: every field is required except modes, there is no partial patch (read with get_health_profile, change, send the whole profile back). modes is optional: omitted (legacy payloads) defaults every target to manual; when present all seven keys are required and each is manual|auto_maintain|auto_gains (plain \"auto\" is rejected) — modes control how the server resolves targets from 30-day history. Validation: every number finite and >= 0, each band lo <= hi, fat_pct_of_cal/carbs_pct_of_cal inside 0..100, caps weight_goal_kg <= 500, protein_g/fiber_g_per_1000_kcal <= 10000, active_kcal_min/workout_kcal_min <= 100000, steps_min <= 1000000. Ask-gated. Returns the stored profile including updated_at."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in profileInput) (*mcp.CallToolResult, map[string]any, error) {
+			if err := validateProfileModesInput(in.Modes); err != nil {
+				return fail(err)
+			}
 			modes := healthcheck.AllManualModes()
 			if in.Modes != nil {
 				modes = healthcheck.Modes{

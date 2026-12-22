@@ -218,6 +218,78 @@ func TestHealthProfileModesRequireAllSeven(t *testing.T) {
 	}
 }
 
+// TestValidateProfileModesInput pins the handler-side check that closes the
+// gap the published schema cannot: all seven keys present but some value "",
+// which the store would normalize to manual and silently store.
+func TestValidateProfileModesInput(t *testing.T) {
+	valid := &profileModesInput{
+		Weight: "manual", Protein: "auto_maintain", Fat: "auto_gains",
+		Fiber: "manual", ActiveKcal: "auto_maintain", WorkoutKcal: "manual",
+		Steps: "auto_gains",
+	}
+
+	t.Run("nil passes", func(t *testing.T) {
+		if err := validateProfileModesInput(nil); err != nil {
+			t.Errorf("nil modes: %v, want nil", err)
+		}
+	})
+
+	t.Run("all valid values pass", func(t *testing.T) {
+		if err := validateProfileModesInput(valid); err != nil {
+			t.Errorf("valid modes: %v, want nil", err)
+		}
+	})
+
+	// One case per target, so a check that skips a field fails here.
+	fields := []struct {
+		key string
+		set func(m *profileModesInput, v string)
+	}{
+		{"weight", func(m *profileModesInput, v string) { m.Weight = v }},
+		{"protein", func(m *profileModesInput, v string) { m.Protein = v }},
+		{"fat", func(m *profileModesInput, v string) { m.Fat = v }},
+		{"fiber", func(m *profileModesInput, v string) { m.Fiber = v }},
+		{"active_kcal", func(m *profileModesInput, v string) { m.ActiveKcal = v }},
+		{"workout_kcal", func(m *profileModesInput, v string) { m.WorkoutKcal = v }},
+		{"steps", func(m *profileModesInput, v string) { m.Steps = v }},
+	}
+	for _, f := range fields {
+		for _, bad := range []string{"", "   "} {
+			t.Run(f.key+"/"+bad, func(t *testing.T) {
+				m := *valid
+				f.set(&m, bad)
+				err := validateProfileModesInput(&m)
+				if err == nil {
+					t.Fatalf("%s = %q: want an error", f.key, bad)
+				}
+				if want := "modes." + f.key; !strings.Contains(err.Error(), want) {
+					t.Errorf("error %q does not name %s", err, want)
+				}
+			})
+		}
+	}
+
+	// Unknown non-empty values are the store's job, not this helper's: it
+	// only rejects missing values, so ValidateProfile stays the one place
+	// that rejects "auto".
+	t.Run("unknown non-empty passes the helper", func(t *testing.T) {
+		m := *valid
+		m.Weight = "auto"
+		if err := validateProfileModesInput(&m); err != nil {
+			t.Errorf("unknown mode: %v, want nil from the helper", err)
+		}
+		if err := healthcheck.ValidateProfile(healthcheck.Profile{
+			WeightGoalKg: 65, ProteinG: healthcheck.Band{Lo: 104, Hi: 143},
+			FatPctOfCal: healthcheck.Band{Lo: 25, Hi: 35}, FiberGPer1000Kcal: 14,
+			CarbsPctOfCal: healthcheck.Band{Lo: 45, Hi: 65}, ActiveKcalMin: 300,
+			WorkoutKcalMin: 300, StepsMin: 8000,
+			Modes: healthcheck.Modes{Weight: "auto"},
+		}); err == nil {
+			t.Error(`store accepted mode "auto", want a rejection`)
+		}
+	})
+}
+
 // derefSchema follows a local $ref to its $defs entry; an already-inlined
 // schema is returned as-is.
 func derefSchema(t *testing.T, root, s *jsonschema.Schema) *jsonschema.Schema {

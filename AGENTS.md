@@ -169,8 +169,10 @@ workspace/portals + workspace/portfolio-resume stay on disk, orphaned (retired s
   plus per-target `modes` (`manual`, `auto_maintain` or `auto_gains`), and
   `daily_summary` resolves them server-side from the 30-day history window
   (no resolved auto values are stored). Activity targets expose the
-  configured minimum as a floor and the all-time personal record as the
-  maximum. The modes live inside the same singleton, so the six
+  configured minimum as an unconditional floor and the all-time personal
+  record as the best observed day (the target can exceed it when the floor is
+  higher); the gains curve never pushes past the record when the baseline is
+  below it. The modes live inside the same singleton, so the six
   health-check collections are unchanged.
   health-api also owns the project-snooze ticker (an in-process goroutine, not
   a container): a `Paused` project with `snoozeAt` wakes to `Ongoing` at

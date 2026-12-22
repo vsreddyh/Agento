@@ -67,8 +67,9 @@ history window ending on that day and never stored (maintain follows the
 baseline toward the 30-day high; no history falls back to the manual
 values). Protein/fat entries expose the resolved `lo`/`hi`, fiber the
 resolved `rate`, weight the resolved `target`, and activity entries `min`
-(configured floor), `personal_record` (all-time max) and `target` (resolved
-threshold; equals `min` for manual).
+(configured floor), `personal_record` (all-time best observed day) and
+`target` (resolved threshold; equals `min` for manual, and can exceed
+`personal_record` when the floor is higher).
 
 Profile (singleton): `get_health_profile()` reads it;
 `update_health_profile(…)` (ask) replaces the whole profile, with the same

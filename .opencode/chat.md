@@ -85,8 +85,9 @@ instead of round-tripping one at a time.
   restating target numbers from memory. Each target entry reports its
   `mode`; protein/fat expose the resolved `lo`/`hi`, fiber the resolved
   `rate`, weight the resolved `target`, and activity entries `min` (the
-  configured floor), `personal_record` (all-time max) and `target`
-  (resolved threshold, equal to `min` in manual mode). Auto modes
+  configured floor), `personal_record` (all-time best observed day) and
+  `target` (resolved threshold; equals `min` in manual mode and can exceed
+  `personal_record` when the floor is higher). Auto modes
   (`auto_maintain`/`auto_gains`) are recomputed on every read from the
   30-day history window ending on the requested day and never stored;
   manual mode keeps the configured values and display. `get_health_profile` /
