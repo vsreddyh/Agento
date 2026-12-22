@@ -68,8 +68,8 @@ jobs:
       # and remotely (`git tag -d agento-v<version> 2>/dev/null || true;
       # git push origin :refs/tags/agento-v<version>`), merge the release
       # PR that sets VERSION, update local main (`git switch main && git
-      # pull --ff-only origin main`), then push the intended
-      # agento-v<version> tag.
+      # pull --ff-only origin main`), then recreate and push the intended
+      # tag (`git tag agento-v<version> && git push origin agento-v<version>`).
       - name: Resolve version
         id: version
         run: |
@@ -78,7 +78,7 @@ jobs:
           RELEASE=false
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             if [ "${GITHUB_REF_NAME}" != "$TAG" ]; then
-              echo "::error::tag ${GITHUB_REF_NAME} does not match android/agento/VERSION on this commit — the tag must match VERSION on the merged release PR commit: delete the bad tag locally and remotely (git tag -d ${GITHUB_REF_NAME} 2>/dev/null || true; git push origin :refs/tags/${GITHUB_REF_NAME}), merge the release PR that sets VERSION, update local main (git switch main && git pull --ff-only origin main), then push the intended agento-v<version> tag"
+              echo "::error::tag ${GITHUB_REF_NAME} does not match android/agento/VERSION on this commit — the tag must match VERSION on the merged release PR commit: delete the bad tag locally and remotely (git tag -d ${GITHUB_REF_NAME} 2>/dev/null || true; git push origin :refs/tags/${GITHUB_REF_NAME}), merge the release PR that sets VERSION, update local main (git switch main && git pull --ff-only origin main), then recreate and push the intended tag (git tag agento-v<version> && git push origin agento-v<version>)"
               exit 1
             fi
             RELEASE=true
