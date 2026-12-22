@@ -90,7 +90,7 @@ class HealthScreenTest {
 
     @Test
     fun `activity suffix shows the display target alone`() {
-        assertEquals(" (min 300 kcal)", activityTargetSuffix("min 300", null, "kcal"))
+        assertEquals(" (min 300 kcal)", activityTargetSuffix("min 300 kcal", null, "kcal"))
     }
 
     @Test
@@ -102,7 +102,7 @@ class HealthScreenTest {
     fun `activity suffix shows display then personal record`() {
         assertEquals(
             " (min 300 kcal, PR 900 kcal)",
-            activityTargetSuffix("min 300", 900.0, "kcal"),
+            activityTargetSuffix("min 300 kcal", 900.0, "kcal"),
         )
     }
 
@@ -115,7 +115,7 @@ class HealthScreenTest {
     fun `activity suffix carries the steps unit`() {
         assertEquals(
             " (min 8000 steps, PR 12000 steps)",
-            activityTargetSuffix("min 8000", 12000.0, "steps"),
+            activityTargetSuffix("min 8000 steps", 12000.0, "steps"),
         )
     }
 }
