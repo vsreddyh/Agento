@@ -3,6 +3,7 @@
 package money
 
 import (
+	"strings"
 	"time"
 )
 
@@ -24,6 +25,20 @@ var IST = time.FixedZone("IST", 5*3600+30*60)
 
 // TodayIST reports the current calendar day for the operator.
 func TodayIST() string { return todayIn(IST, time.Now()) }
+
+// CheckWriteDay rejects a transaction date after today in IST. Today itself
+// is allowed: the boundary is the operator's calendar day, not UTC's. Only
+// transaction write paths call it (log/edit) — never validate.CheckDay, which
+// read and budget windows share — so rows already stored with a future date
+// keep rendering and querying unchanged.
+func CheckWriteDay(day string) error {
+	day = strings.TrimSpace(day)
+	today := TodayIST()
+	if day > today {
+		return fail("%s is in the future — today in IST is %s", day, today)
+	}
+	return nil
+}
 
 // todayIn renders a calendar day in the given zone. Split out so tests can
 // pin midnight boundaries with fixed instants instead of racing time.Now().

@@ -8,6 +8,14 @@ or the release job fails.
 Entries before 3.12.1 are partial (the changelog was introduced in 3.12.1);
 see GitHub Releases for older notes.
 
+## [11.3.0]
+- **Money: future-dated transactions are blocked (#666).** Logging a
+  transaction dated after today, or editing one onto a future date, now
+  fails on the server, and the app's log sheet shows the date field with
+  the red-border field error instead of saving. An edit that leaves the
+  existing date untouched stays valid; rows already stored with a future
+  date keep working and keep rendering.
+
 ## [11.2.1]
 - **Settings → Wake up device: the button no longer stays on "Sleep" after
   the laptop suspends.** The section now re-reads the laptop's state every
