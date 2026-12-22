@@ -58,6 +58,8 @@ jobs:
 
       # Single source of truth: android/agento/VERSION (read by Gradle too —
       # no fallbacks anywhere, so tag, release, and APK can never disagree).
+      # VERSION changes only in a release PR (release/X.Y.Z), never in a
+      # feature/fix PR.
       # Version-only scheme: tag agento-v<version> (e.g. agento-v0.3.0), no
       # build numbers; versionCode derives from semver in Gradle. The tag is
       # the publish switch: a branch push never releases, and a tag whose
