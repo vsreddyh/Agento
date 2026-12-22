@@ -306,7 +306,9 @@ internal fun HealthScreen(
                 // (absent on old servers, so nothing is fabricated). Each
                 // carries the partial-macro warning when fewer foods logged
                 // it than the day holds — every macro total is a lower
-                // bound, not just protein.
+                // bound, not just protein. Fat is special: its calorie-share
+                // percentage and target band are withheld when the kcal
+                // total is partial too (the server nils fat.display then).
                 HealthCard(title = "Protein & fiber") {
                     HealthLine(
                         label = "Protein",
@@ -324,20 +326,24 @@ internal fun HealthScreen(
                     )
                     HealthLine(
                         label = "Fat",
+                        // The current percentage is measured from the day's
+                        // intake, so it stays app-side; the target band is
+                        // the server's. Both are withheld while the calorie
+                        // total is a lower bound (see fatLineValue).
                         value = d.fatG?.let { fat ->
-                            // The current percentage is measured from the
-                            // day's intake, so it stays app-side; the target
-                            // band is the server's.
-                            val pct = d.calIn?.takeIf { it > 0 }?.let { fat * 9 / it * 100 }
-                            val parts = buildList {
-                                if (pct != null) add("~${whole(pct)}% of cal")
-                                d.targets?.fat?.display?.trim()?.takeIf { it.isNotEmpty() }
-                                    ?.let { add(it) }
-                            }
-                            "${whole(fat)} g" +
-                                if (parts.isEmpty()) "" else " (${parts.joinToString(", ")})"
+                            fatLineValue(
+                                fatG = fat,
+                                calIn = d.calIn,
+                                targetDisplay = d.targets?.fat?.display,
+                                kcalPartial = caloriesPartial(d.kcalCount, d.foodCount),
+                            )
                         },
-                        note = partialNote(d.fatCount, d.foodCount, d.fatG != null),
+                        note = fatLineNote(
+                            fatCount = d.fatCount,
+                            foodCount = d.foodCount,
+                            hasFatTotal = d.fatG != null,
+                            kcalCount = d.kcalCount,
+                        ),
                     )
                     HealthLine(
                         label = "Carbs",
@@ -407,6 +413,58 @@ private fun partialNote(count: Long?, foodCount: Long, hasTotal: Boolean): Strin
     } else {
         "Partial macros — $count of $foodCount foods logged it, so nothing is counted yet."
     }
+}
+
+/** The logged-kcal count when the day's calorie total is a lower bound
+ * (fewer foods logged kcal than the day holds), else null. This is the
+ * server's own partial rule for `macro_counts.kcal`; a null count means
+ * an old server, read as complete. */
+internal fun partialKcalCount(kcalCount: Long?, foodCount: Long): Long? =
+    kcalCount?.takeIf { it < foodCount }
+
+/** Whether the calorie denominator is partial, i.e. the day's kcal total
+ * is a lower bound (see [partialKcalCount]). */
+internal fun caloriesPartial(kcalCount: Long?, foodCount: Long): Boolean =
+    partialKcalCount(kcalCount, foodCount) != null
+
+/** Fat line value: the measured grams, plus the app-side share of
+ * calories and the server's fat target band only while the calorie
+ * denominator is complete. A partial kcal total makes the percentage a
+ * lower-bound ratio rather than a share of the day, so both are withheld
+ * for server parity (its fat display is nil whenever kcal is partial);
+ * the measured grams always stay. */
+internal fun fatLineValue(
+    fatG: Double,
+    calIn: Double?,
+    targetDisplay: String?,
+    kcalPartial: Boolean,
+): String {
+    val pct = if (kcalPartial) null else calIn?.takeIf { it > 0 }?.let { fatG * 9 / it * 100 }
+    val parts = buildList {
+        if (pct != null) add("~${whole(pct)}% of cal")
+        if (!kcalPartial) {
+            targetDisplay?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+        }
+    }
+    return "${whole(fatG)} g" + if (parts.isEmpty()) "" else " (${parts.joinToString(", ")})"
+}
+
+/** Fat line note: the usual partial-macro warning, extended (never
+ * duplicated) with a partial-calories caveat when the kcal total is a
+ * lower bound and a fat total is shown, since the % of cal is then not
+ * definitive. With no fat total the existing note behavior is unchanged. */
+internal fun fatLineNote(
+    fatCount: Long?,
+    foodCount: Long,
+    hasFatTotal: Boolean,
+    kcalCount: Long?,
+): String? {
+    val macro = partialNote(fatCount, foodCount, hasFatTotal)
+    val partialKcal = partialKcalCount(kcalCount, foodCount)
+    if (!hasFatTotal || partialKcal == null) return macro
+    val calories =
+        "Partial calories — $partialKcal of $foodCount foods logged kcal, so fat % of cal isn't definitive."
+    return if (macro == null) calories else "$macro $calories"
 }
 
 /** Whole-unit display: halves round like the server's tenth-rounded

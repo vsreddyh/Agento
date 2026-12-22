@@ -314,9 +314,10 @@ Agento Android App ──POST /api/health/sync──► proxy (:8080 compose def
 ### Health targets (profile)
 
 Daily targets are server-side data, not app constants: one `hc_profile`
-singleton holds the weight goal, the protein/fat/fiber ranges (plus a reserved
-carbs range that is stored but not evaluated yet) and the active-kcal,
-workout-kcal and steps minimums — defaults, fields and validation are in the
+singleton holds the weight goal, the protein and fat bands (grams and percent
+of calories respectively), the fiber rate (g per 1000 kcal), the reserved
+carbs band (percent of calories, stored but not evaluated yet) and the
+active-kcal, workout-kcal and steps minimums — defaults, fields and validation are in the
 [collection table](#remote-mongodb--storage-model). The app's Settings →
 Health card edits it through `GET`/`PUT /api/health/profile` even without a
 Health Connect grant, and refetches after saving; the app no longer hardcodes
