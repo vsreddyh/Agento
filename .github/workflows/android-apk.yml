@@ -76,7 +76,7 @@ jobs:
           RELEASE=false
           if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             if [ "${GITHUB_REF_NAME}" != "$TAG" ]; then
-              echo "::error::tag ${GITHUB_REF_NAME} does not match android/agento/VERSION (${TAG}) — bump VERSION and move the tag, or delete the tag"
+              echo "::error::tag ${GITHUB_REF_NAME} does not match android/agento/VERSION (${TAG}) on this commit — the tag must match VERSION on the merged release PR commit: delete the bad remote tag (git push origin :refs/tags/${GITHUB_REF_NAME}) and push ${TAG} again after the release PR is correct"
               exit 1
             fi
             RELEASE=true
