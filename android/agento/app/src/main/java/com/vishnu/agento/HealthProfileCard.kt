@@ -234,15 +234,16 @@ internal fun HealthProfileCard(resumeTick: Int, toasts: ToastCenter) {
                 modifier = Modifier.fillMaxWidth(),
             )
             HintLine(
-                "Auto modes are recomputed on the server on every read from the last 30 days " +
-                    "of history: Auto maintain follows the 30-day median or average, and Auto " +
-                    "gains follows a logarithmic improvement curve toward your best.",
+                "Auto modes are recomputed server-side on every read from history: Auto " +
+                    "maintain follows the last 30 days (median or average), and Auto gains " +
+                    "follows a logarithmic improvement curve toward your 30-day best — or " +
+                    "your all-time personal record for activity.",
             )
             HintLine(
                 "Manual values are the fallback when there is no history. For activity, the " +
-                    "minimum stays an unconditional floor and your personal record is your best " +
-                    "observed day: the gains curve never pushes past it when the baseline is " +
-                    "below it, but a higher floor can exceed it.",
+                    "minimum stays an unconditional floor and your all-time personal record is " +
+                    "your best observed day: the gains curve never pushes past it when the " +
+                    "baseline is below it, but a higher floor can exceed it.",
             )
 
             if (validation.isNotEmpty()) {
