@@ -1,6 +1,7 @@
 package com.vishnu.agento
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
@@ -148,6 +149,72 @@ class HealthApiTest {
             ),
             json.keys().asSequence().toSet(),
         )
+        assertEquals(p, parseHealthProfile("""{"ok":true,"profile":$json}"""))
+    }
+
+    @Test
+    fun `parses profile modes`() {
+        val p = parseHealthProfile(
+            """{"ok":true,"profile":{"weight_goal_kg":65,"protein_g":{"lo":104,"hi":143},"fat_pct_of_cal":{"lo":25,"hi":35},"fiber_g_per_1000_kcal":14,"carbs_pct_of_cal":{"lo":45,"hi":65},"active_kcal_min":300,"workout_kcal_min":300,"steps_min":8000,"modes":{"weight":"auto_maintain","protein":"auto_gains","fat":"manual","fiber":"auto_maintain","active_kcal":"auto_gains","workout_kcal":"manual","steps":"auto_maintain"}}}""",
+        )
+        assertEquals(HEALTH_MODE_AUTO_MAINTAIN, p.modes.weight)
+        assertEquals(HEALTH_MODE_AUTO_GAINS, p.modes.protein)
+        assertEquals(HEALTH_MODE_MANUAL, p.modes.fat)
+        assertEquals(HEALTH_MODE_AUTO_MAINTAIN, p.modes.fiber)
+        assertEquals(HEALTH_MODE_AUTO_GAINS, p.modes.activeKcal)
+        assertEquals(HEALTH_MODE_MANUAL, p.modes.workoutKcal)
+        assertEquals(HEALTH_MODE_AUTO_MAINTAIN, p.modes.steps)
+        assertTrue(p.modes.anyAuto())
+        assertFalse(p.modes.allManual())
+    }
+
+    @Test
+    fun `missing or unknown modes fall back to manual`() {
+        val base = """"weight_goal_kg":65,"protein_g":{"lo":104,"hi":143},"fat_pct_of_cal":{"lo":25,"hi":35},"fiber_g_per_1000_kcal":14,"carbs_pct_of_cal":{"lo":45,"hi":65},"active_kcal_min":300,"workout_kcal_min":300,"steps_min":8000"""
+        val legacy = parseHealthProfile("""{"ok":true,"profile":{$base}}""")
+        assertEquals(HealthModes(), legacy.modes)
+        assertTrue(legacy.modes.allManual())
+        val odd = parseHealthProfile(
+            """{"ok":true,"profile":{$base,"modes":{"weight":"auto","protein":"","fat":null,"fiber":"AUTO_MAINTAIN","active_kcal":7,"workout_kcal":"auto_gains"}}}""",
+        )
+        assertEquals(HEALTH_MODE_MANUAL, odd.modes.weight)
+        assertEquals(HEALTH_MODE_MANUAL, odd.modes.protein)
+        assertEquals(HEALTH_MODE_MANUAL, odd.modes.fat)
+        assertEquals(HEALTH_MODE_MANUAL, odd.modes.fiber)
+        assertEquals(HEALTH_MODE_MANUAL, odd.modes.activeKcal)
+        assertEquals(HEALTH_MODE_AUTO_GAINS, odd.modes.workoutKcal)
+        assertEquals(HEALTH_MODE_MANUAL, odd.modes.steps)
+        val nonObject = parseHealthProfile("""{"ok":true,"profile":{$base,"modes":"nope"}}""")
+        assertEquals(HealthModes(), nonObject.modes)
+    }
+
+    @Test
+    fun `profile json omits modes when all manual`() {
+        val p = HealthProfile(weightGoalKg = 64.5, stepsMin = 8000.0)
+        val json = healthProfileJson(p)
+        assertFalse(json.has("modes"))
+        assertEquals(p, parseHealthProfile("""{"ok":true,"profile":$json}"""))
+    }
+
+    @Test
+    fun `profile json includes all modes keys when any auto and round-trips`() {
+        val p = HealthProfile(
+            weightGoalKg = 64.5,
+            proteinG = HealthBand(104.0, 143.0),
+            modes = HealthModes(
+                weight = HEALTH_MODE_AUTO_MAINTAIN,
+                steps = HEALTH_MODE_AUTO_GAINS,
+            ),
+        )
+        val json = healthProfileJson(p)
+        val modes = json.getJSONObject("modes")
+        assertEquals(
+            setOf("weight", "protein", "fat", "fiber", "active_kcal", "workout_kcal", "steps"),
+            modes.keys().asSequence().toSet(),
+        )
+        assertEquals(HEALTH_MODE_AUTO_MAINTAIN, modes.getString("weight"))
+        assertEquals(HEALTH_MODE_AUTO_GAINS, modes.getString("steps"))
+        assertEquals(HEALTH_MODE_MANUAL, modes.getString("protein"))
         assertEquals(p, parseHealthProfile("""{"ok":true,"profile":$json}"""))
     }
 

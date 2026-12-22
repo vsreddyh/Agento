@@ -3,6 +3,7 @@ package healthcheck
 import (
 	"context"
 	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -15,6 +16,32 @@ func cleanProfile(t *testing.T, s *Store, ctx context.Context) {
 	t.Helper()
 	if _, err := s.profile.DeleteMany(ctx, bson.M{"_id": profileID}); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// modesOf reads the nested modes map out of a profile map, requiring all
+// seven keys to be present strings.
+func modesOf(t *testing.T, m bson.M) Modes {
+	t.Helper()
+	b, ok := m["modes"].(bson.M)
+	if !ok {
+		t.Fatalf("modes is not a nested map: %v", m["modes"])
+	}
+	str := func(key string) string {
+		v, ok := b[key].(string)
+		if !ok {
+			t.Fatalf("modes.%s is not a string: %v", key, b[key])
+		}
+		return v
+	}
+	return Modes{
+		Weight:      str("weight"),
+		Protein:     str("protein"),
+		Fat:         str("fat"),
+		Fiber:       str("fiber"),
+		ActiveKcal:  str("active_kcal"),
+		WorkoutKcal: str("workout_kcal"),
+		Steps:       str("steps"),
 	}
 }
 
@@ -57,6 +84,9 @@ func TestProfileDefaultsWhenAbsent(t *testing.T) {
 		if b := bandOf(t, got, key); b != want {
 			t.Fatalf("%s default: got %v want %v", key, b, want)
 		}
+	}
+	if m := modesOf(t, got); m != AllManualModes() {
+		t.Fatalf("default modes: got %+v want all manual", m)
 	}
 	if _, ok := got["updated_at"]; ok {
 		t.Fatalf("absent profile must not invent updated_at: %v", got)
@@ -148,8 +178,16 @@ func TestProfileFullReplacement(t *testing.T) {
 	p.WeightGoalKg = 72
 	p.ProteinG = Band{Lo: 200, Hi: 220}
 	p.StepsMin = 12000
+	p.Modes = Modes{Protein: ModeAutoMaintain, Steps: ModeAutoGains}
 	if _, err := s.UpdateProfile(ctx, p); err != nil {
 		t.Fatalf("update: %v", err)
+	}
+	first, err := s.GetProfile(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m := modesOf(t, first); m.Protein != ModeAutoMaintain || m.Steps != ModeAutoGains {
+		t.Fatalf("modes not stored on update: %+v", m)
 	}
 	out, err := s.UpdateProfile(ctx, DefaultProfile())
 	if err != nil {
@@ -162,13 +200,187 @@ func TestProfileFullReplacement(t *testing.T) {
 	if b := bandOf(t, out, "protein_g"); b != def.ProteinG {
 		t.Fatalf("band not replaced: %v", b)
 	}
+	if m := modesOf(t, out); m != AllManualModes() {
+		t.Fatalf("modes not replaced: %+v", m)
+	}
 	var raw bson.M
 	if err := s.profile.FindOne(ctx, bson.M{"_id": profileID}).Decode(&raw); err != nil {
 		t.Fatal(err)
 	}
-	// _id + updated_at + the eight profile keys: no stale field survives.
-	if len(raw) != 10 {
+	// _id + updated_at + the eight profile keys + modes: no stale field survives.
+	if len(raw) != 11 {
 		t.Fatalf("unexpected stored keys after replacement: %v", raw)
+	}
+	if m := modesOf(t, raw); m != AllManualModes() {
+		t.Fatalf("stored modes not replaced: %+v", m)
+	}
+}
+
+// Modes round-trip through update/get, the typed read and the stored
+// document; empty modes normalize to manual, and a full replacement resets
+// every mode.
+func TestProfileModesRoundTrip(t *testing.T) {
+	s := testStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cleanProfile(t, s, ctx)
+	defer cleanProfile(t, s, ctx)
+
+	want := AllManualModes()
+	want.Protein = ModeAutoMaintain
+	want.Steps = ModeAutoGains
+	p := DefaultProfile()
+	// Only two fields set: the rest are empty and must normalize to manual.
+	p.Modes = Modes{Protein: ModeAutoMaintain, Steps: ModeAutoGains}
+	out, err := s.UpdateProfile(ctx, p)
+	if err != nil {
+		t.Fatalf("update: %v", err)
+	}
+	if m := modesOf(t, out); m != want {
+		t.Fatalf("update result modes: got %+v want %+v", m, want)
+	}
+	got, err := s.GetProfile(ctx)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if m := modesOf(t, got); m != want {
+		t.Fatalf("get modes: got %+v want %+v", m, want)
+	}
+	ps, err := s.getProfileStruct(ctx)
+	if err != nil {
+		t.Fatalf("get struct: %v", err)
+	}
+	if ps.Modes != want {
+		t.Fatalf("struct modes: got %+v want %+v", ps.Modes, want)
+	}
+	var raw bson.M
+	if err := s.profile.FindOne(ctx, bson.M{"_id": profileID}).Decode(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if m := modesOf(t, raw); m != want {
+		t.Fatalf("stored modes: got %+v want %+v", m, want)
+	}
+
+	// Full replacement resets modes to the all-manual default.
+	out, err = s.UpdateProfile(ctx, DefaultProfile())
+	if err != nil {
+		t.Fatalf("replace: %v", err)
+	}
+	if m := modesOf(t, out); m != AllManualModes() {
+		t.Fatalf("replace modes: got %+v want all manual", m)
+	}
+	ps, err = s.getProfileStruct(ctx)
+	if err != nil {
+		t.Fatalf("get struct after replace: %v", err)
+	}
+	if ps.Modes != AllManualModes() {
+		t.Fatalf("struct modes after replace: %+v", ps.Modes)
+	}
+}
+
+// A document written before modes existed decodes as empty modes and must
+// read back as all-manual through both GetProfile and getProfileStruct,
+// keeping updated_at and never leaking _id.
+func TestProfileLegacyDocReadsManualModes(t *testing.T) {
+	s := testStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	cleanProfile(t, s, ctx)
+	defer cleanProfile(t, s, ctx)
+
+	const updatedAt = "2026-01-01T00:00:00Z"
+	if _, err := s.profile.InsertOne(ctx, bson.M{
+		"_id":                   profileID,
+		"weight_goal_kg":        70.0,
+		"protein_g":             bson.M{"lo": 120.0, "hi": 160.0},
+		"fat_pct_of_cal":        bson.M{"lo": 20.0, "hi": 30.0},
+		"fiber_g_per_1000_kcal": 16.0,
+		"carbs_pct_of_cal":      bson.M{"lo": 40.0, "hi": 55.0},
+		"active_kcal_min":       450.0,
+		"workout_kcal_min":      350.0,
+		"steps_min":             10000.0,
+		"updated_at":            updatedAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := s.GetProfile(ctx)
+	if err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if m := modesOf(t, got); m != AllManualModes() {
+		t.Fatalf("legacy doc modes: got %+v want all manual", m)
+	}
+	if got["updated_at"] != updatedAt {
+		t.Fatalf("legacy updated_at: got %v want %v", got["updated_at"], updatedAt)
+	}
+	if _, ok := got["_id"]; ok {
+		t.Fatalf("_id must not leak as profile data: %v", got)
+	}
+
+	ps, err := s.getProfileStruct(ctx)
+	if err != nil {
+		t.Fatalf("get struct: %v", err)
+	}
+	if ps.Modes != AllManualModes() {
+		t.Fatalf("legacy struct modes: got %+v want all manual", ps.Modes)
+	}
+	if ps.WeightGoalKg != 70 {
+		t.Fatalf("legacy struct lost its fields: %+v", ps)
+	}
+}
+
+// Modes validation: empty is legacy/manual, the three modes are accepted,
+// and every field rejects "auto" and unknown values with a *StoreError that
+// names it.
+func TestProfileValidateModes(t *testing.T) {
+	p := DefaultProfile()
+	p.Modes = Modes{}
+	if err := ValidateProfile(p); err != nil {
+		t.Fatalf("empty modes must validate as manual: %v", err)
+	}
+	if AnyAutoMode(Modes{}) || AnyAutoMode(AllManualModes()) {
+		t.Fatal("empty and all-manual modes must not read as auto")
+	}
+	if !AnyAutoMode(Modes{Steps: ModeAutoGains}) {
+		t.Fatal("an auto mode must read as auto")
+	}
+
+	fields := []struct {
+		name string
+		set  func(*Modes, string)
+	}{
+		{"weight", func(m *Modes, v string) { m.Weight = v }},
+		{"protein", func(m *Modes, v string) { m.Protein = v }},
+		{"fat", func(m *Modes, v string) { m.Fat = v }},
+		{"fiber", func(m *Modes, v string) { m.Fiber = v }},
+		{"active_kcal", func(m *Modes, v string) { m.ActiveKcal = v }},
+		{"workout_kcal", func(m *Modes, v string) { m.WorkoutKcal = v }},
+		{"steps", func(m *Modes, v string) { m.Steps = v }},
+	}
+	for _, f := range fields {
+		for _, good := range []string{ModeManual, ModeAutoMaintain, ModeAutoGains, ""} {
+			p := DefaultProfile()
+			f.set(&p.Modes, good)
+			if err := ValidateProfile(p); err != nil {
+				t.Fatalf("modes.%s=%q rejected: %v", f.name, good, err)
+			}
+		}
+		for _, bad := range []string{"auto", "bogus"} {
+			p := DefaultProfile()
+			f.set(&p.Modes, bad)
+			err := ValidateProfile(p)
+			if err == nil {
+				t.Fatalf("modes.%s=%q accepted", f.name, bad)
+			}
+			se, ok := err.(*StoreError)
+			if !ok {
+				t.Fatalf("modes.%s=%q returned %T, not *StoreError", f.name, bad, err)
+			}
+			if !strings.Contains(se.Msg, "modes."+f.name) || !strings.Contains(se.Msg, bad) {
+				t.Fatalf("modes.%s=%q error does not name it: %v", f.name, bad, se.Msg)
+			}
+		}
 	}
 }
 

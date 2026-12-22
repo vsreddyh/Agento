@@ -287,18 +287,32 @@ internal fun HealthScreen(
                     HealthLine(
                         label = "Active out",
                         value = d.activeKcal?.let {
-                            "${whole(it)} kcal" + targetSuffix(d.targets?.activeKcal?.display)
+                            "${whole(it)} kcal" + activityTargetSuffix(
+                                display = d.targets?.activeKcal?.display,
+                                personalRecord = d.targets?.activeKcal?.personalRecord,
+                                unit = "kcal",
+                            )
                         },
                     )
                     HealthLine(
                         label = "Workout out",
                         value = d.workoutKcal?.let {
-                            "${whole(it)} kcal" + targetSuffix(d.targets?.workoutKcal?.display)
+                            "${whole(it)} kcal" + activityTargetSuffix(
+                                display = d.targets?.workoutKcal?.display,
+                                personalRecord = d.targets?.workoutKcal?.personalRecord,
+                                unit = "kcal",
+                            )
                         },
                     )
                     HealthLine(
                         label = "Steps",
-                        value = d.steps?.let { "$it" + targetSuffix(d.targets?.steps?.display) },
+                        value = d.steps?.let {
+                            "$it" + activityTargetSuffix(
+                                display = d.targets?.steps?.display,
+                                personalRecord = d.targets?.steps?.personalRecord,
+                                unit = "steps",
+                            )
+                        },
                     )
                 }
                 // Protein, fiber, fat and carbs as measured. Target
@@ -475,6 +489,22 @@ private fun whole(v: Double): Long = kotlin.math.round(v).toLong()
  * sent none (old servers omit targets entirely). */
 private fun targetSuffix(display: String?): String =
     display?.trim()?.takeIf { it.isNotEmpty() }?.let { " ($it)" } ?: ""
+
+/** `" (display, PR N unit)"` for an activity target line: the server's
+ * resolved display string plus the all-time personal record, each included
+ * only when the server sent it. Formatting only — the PR is a served number,
+ * never computed here. Empty when both are absent (old servers send no
+ * targets at all), so those lines render exactly as before.
+ */
+internal fun activityTargetSuffix(display: String?, personalRecord: Double?, unit: String): String {
+    val parts = buildList {
+        display?.trim()?.takeIf { it.isNotEmpty() }?.let { add(it) }
+        // A real zero PR renders ("PR 0 steps"): it is a served value, not
+        // a missing one.
+        if (personalRecord != null) add("PR ${whole(personalRecord)} $unit")
+    }
+    return if (parts.isEmpty()) "" else " (${parts.joinToString(", ")})"
+}
 
 /** Served-day label ("30 Nov"); raw ISO on the way out if unparseable. */
 private fun formatHealthDay(day: String): String =

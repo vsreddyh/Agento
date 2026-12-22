@@ -127,6 +127,12 @@ internal fun HealthProfileCard(resumeTick: Int, toasts: ToastCenter) {
             )
         } else {
             FieldTitle("Weight goal")
+            ModeSpinner(
+                title = "Weight goal mode",
+                value = f.weightMode,
+                enabled = !saving,
+                onPick = { v -> update { it.copy(weightMode = v) } },
+            )
             NumField(
                 label = "Goal (kg)",
                 value = f.weight,
@@ -135,6 +141,12 @@ internal fun HealthProfileCard(resumeTick: Int, toasts: ToastCenter) {
                 modifier = Modifier.fillMaxWidth(),
             )
 
+            ModeSpinner(
+                title = "Protein mode",
+                value = f.proteinMode,
+                enabled = !saving,
+                onPick = { v -> update { it.copy(proteinMode = v) } },
+            )
             BandFields(
                 title = "Protein (g)",
                 lo = f.proteinLo,
@@ -142,6 +154,12 @@ internal fun HealthProfileCard(resumeTick: Int, toasts: ToastCenter) {
                 enabled = !saving,
                 onLo = { v -> update { it.copy(proteinLo = v) } },
                 onHi = { v -> update { it.copy(proteinHi = v) } },
+            )
+            ModeSpinner(
+                title = "Fat mode",
+                value = f.fatMode,
+                enabled = !saving,
+                onPick = { v -> update { it.copy(fatMode = v) } },
             )
             BandFields(
                 title = "Fat (% of calories)",
@@ -152,6 +170,12 @@ internal fun HealthProfileCard(resumeTick: Int, toasts: ToastCenter) {
                 onHi = { v -> update { it.copy(fatHi = v) } },
             )
             FieldTitle("Fiber")
+            ModeSpinner(
+                title = "Fiber mode",
+                value = f.fiberMode,
+                enabled = !saving,
+                onPick = { v -> update { it.copy(fiberMode = v) } },
+            )
             NumField(
                 label = "g per 1000 kcal",
                 value = f.fiber,
@@ -170,28 +194,53 @@ internal fun HealthProfileCard(resumeTick: Int, toasts: ToastCenter) {
             HintLine("Carbs are stored but not evaluated yet.")
 
             FieldTitle("Activity minimums")
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                NumField(
-                    label = "Active kcal",
-                    value = f.active,
-                    enabled = !saving,
-                    onChange = { v -> update { it.copy(active = v) } },
-                    modifier = Modifier.weight(1f),
-                )
-                NumField(
-                    label = "Workout kcal",
-                    value = f.workout,
-                    enabled = !saving,
-                    onChange = { v -> update { it.copy(workout = v) } },
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            ModeSpinner(
+                title = "Active kcal mode",
+                value = f.activeMode,
+                enabled = !saving,
+                onPick = { v -> update { it.copy(activeMode = v) } },
+            )
+            NumField(
+                label = "Active kcal",
+                value = f.active,
+                enabled = !saving,
+                onChange = { v -> update { it.copy(active = v) } },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            ModeSpinner(
+                title = "Workout kcal mode",
+                value = f.workoutMode,
+                enabled = !saving,
+                onPick = { v -> update { it.copy(workoutMode = v) } },
+            )
+            NumField(
+                label = "Workout kcal",
+                value = f.workout,
+                enabled = !saving,
+                onChange = { v -> update { it.copy(workout = v) } },
+                modifier = Modifier.fillMaxWidth(),
+            )
+            ModeSpinner(
+                title = "Steps mode",
+                value = f.stepsMode,
+                enabled = !saving,
+                onPick = { v -> update { it.copy(stepsMode = v) } },
+            )
             NumField(
                 label = "Steps",
                 value = f.steps,
                 enabled = !saving,
                 onChange = { v -> update { it.copy(steps = v) } },
                 modifier = Modifier.fillMaxWidth(),
+            )
+            HintLine(
+                "Auto modes are recomputed on the server on every read from the last 30 days " +
+                    "of history: Auto maintain follows the 30-day median or average, and Auto " +
+                    "gains follows a logarithmic improvement curve toward your best.",
+            )
+            HintLine(
+                "Manual values are the fallback when there is no history. For activity, the " +
+                    "minimum stays the floor and your personal record the max.",
             )
 
             if (validation.isNotEmpty()) {
@@ -254,6 +303,33 @@ private fun NumField(
     )
 }
 
+/** The three wire modes, in the order the spinner offers them. */
+private val MODE_OPTIONS = listOf(
+    HEALTH_MODE_MANUAL to "Manual",
+    HEALTH_MODE_AUTO_MAINTAIN to "Auto maintain",
+    HEALTH_MODE_AUTO_GAINS to "Auto gains",
+)
+
+/** One target's resolution mode. Picks are ignored while [enabled] is
+ * false (a save is in flight), like the numeric fields around it.
+ */
+@Composable
+private fun ModeSpinner(
+    title: String,
+    value: String,
+    enabled: Boolean,
+    onPick: (String) -> Unit,
+) {
+    PrefsSpinner(
+        title = title,
+        value = value,
+        options = MODE_OPTIONS,
+        unknownLabel = { it },
+        onPick = { picked -> if (enabled) onPick(picked) },
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
 /** A lo/hi band (protein, fat, carbs) side by side under one caption. */
 @Composable
 private fun BandFields(
@@ -298,6 +374,15 @@ private data class ProfileFields(
     val active: String = "",
     val workout: String = "",
     val steps: String = "",
+    // Per-target resolution modes (#671). Edit state like the numbers: a
+    // loaded auto mode is kept as-is and written back on save.
+    val weightMode: String = HEALTH_MODE_MANUAL,
+    val proteinMode: String = HEALTH_MODE_MANUAL,
+    val fatMode: String = HEALTH_MODE_MANUAL,
+    val fiberMode: String = HEALTH_MODE_MANUAL,
+    val activeMode: String = HEALTH_MODE_MANUAL,
+    val workoutMode: String = HEALTH_MODE_MANUAL,
+    val stepsMode: String = HEALTH_MODE_MANUAL,
 )
 
 /** Text for one stored number: whole values without a trailing ".0"
@@ -319,6 +404,13 @@ private fun fieldsOf(p: HealthProfile): ProfileFields = ProfileFields(
     active = numText(p.activeKcalMin),
     workout = numText(p.workoutKcalMin),
     steps = numText(p.stepsMin),
+    weightMode = p.modes.weight,
+    proteinMode = p.modes.protein,
+    fatMode = p.modes.fat,
+    fiberMode = p.modes.fiber,
+    activeMode = p.modes.activeKcal,
+    workoutMode = p.modes.workoutKcal,
+    stepsMode = p.modes.steps,
 )
 
 // Plausibility caps, mirroring the server's ValidateProfile bounds
@@ -392,5 +484,16 @@ private fun ProfileFields.parse(): Pair<HealthProfile?, String?> {
         activeKcalMin = activeMin,
         workoutKcalMin = workoutMin,
         stepsMin = stepsMin,
+        // The loaded modes ride along: dropping them here would silently
+        // reset every auto target to manual on the next save.
+        modes = HealthModes(
+            weight = weightMode,
+            protein = proteinMode,
+            fat = fatMode,
+            fiber = fiberMode,
+            activeKcal = activeMode,
+            workoutKcal = workoutMode,
+            steps = stepsMode,
+        ),
     ) to null
 }

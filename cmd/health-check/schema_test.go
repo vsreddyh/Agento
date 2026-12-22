@@ -91,7 +91,7 @@ func TestOptionalFieldsAreStillDocumented(t *testing.T) {
 		"delete_workout":        {"dry_run"},
 		"daily_summary":         {"date"},
 		"get_health_profile":    {},
-		"update_health_profile": {},
+		"update_health_profile": {"modes"},
 	}
 	inputs := map[string]any{
 		"log_food": logFoodInput{}, "get_food": foodIDInput{},
@@ -183,6 +183,37 @@ func TestHealthProfileBandsRequireBothEnds(t *testing.T) {
 			if _, ok := band.Properties[name]; !ok {
 				t.Errorf("%s.%s missing from nested schema", field, name)
 			}
+		}
+	}
+}
+
+// Modes is a per-target map: when the object is present, all seven targets
+// must be named (a partial map would silently default the rest), and each is
+// a string the store validates against manual|auto_maintain|auto_gains.
+func TestHealthProfileModesRequireAllSeven(t *testing.T) {
+	schema := schemaFor(t, profileInput{})
+	prop, ok := schema.Properties["modes"]
+	if !ok {
+		t.Fatal("modes missing from schema")
+	}
+	modes := derefSchema(t, schema, prop)
+
+	want := []string{"weight", "protein", "fat", "fiber", "active_kcal", "workout_kcal", "steps"}
+	got := slices.Clone(modes.Required)
+	slices.Sort(got)
+	wantSorted := slices.Clone(want)
+	slices.Sort(wantSorted)
+	if !slices.Equal(got, wantSorted) {
+		t.Errorf("modes required = %v, want %v", got, wantSorted)
+	}
+	for _, name := range want {
+		field, ok := modes.Properties[name]
+		if !ok {
+			t.Errorf("modes.%s missing from nested schema", name)
+			continue
+		}
+		if field.Type != "string" {
+			t.Errorf("modes.%s type = %q, want string", name, field.Type)
 		}
 	}
 }

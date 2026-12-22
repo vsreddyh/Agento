@@ -174,18 +174,34 @@ type profileBandInput struct {
 	Hi float64 `json:"hi"`
 }
 
-// profileInput is the full singleton health profile. Every field is
-// required because update_health_profile replaces the whole document: an
-// omitted field must be a schema error, never a silently defaulted value.
+// profileModesInput is one mode per target. Every field is required when the
+// object is present: a partial modes map would silently mix a chosen mode
+// with defaults for the rest. Values are manual|auto_maintain|auto_gains.
+type profileModesInput struct {
+	Weight      string `json:"weight"`
+	Protein     string `json:"protein"`
+	Fat         string `json:"fat"`
+	Fiber       string `json:"fiber"`
+	ActiveKcal  string `json:"active_kcal"`
+	WorkoutKcal string `json:"workout_kcal"`
+	Steps       string `json:"steps"`
+}
+
+// profileInput is the full singleton health profile. Every field except
+// modes is required because update_health_profile replaces the whole
+// document: an omitted field must be a schema error, never a silently
+// defaulted value. modes is optional so legacy payloads (written before
+// modes existed) keep working; an omitted modes means all-manual.
 type profileInput struct {
-	WeightGoalKg      float64          `json:"weight_goal_kg"`
-	ProteinG          profileBandInput `json:"protein_g"`
-	FatPctOfCal       profileBandInput `json:"fat_pct_of_cal"`
-	FiberGPer1000Kcal float64          `json:"fiber_g_per_1000_kcal"`
-	CarbsPctOfCal     profileBandInput `json:"carbs_pct_of_cal"`
-	ActiveKcalMin     float64          `json:"active_kcal_min"`
-	WorkoutKcalMin    float64          `json:"workout_kcal_min"`
-	StepsMin          float64          `json:"steps_min"`
+	WeightGoalKg      float64            `json:"weight_goal_kg"`
+	ProteinG          profileBandInput   `json:"protein_g"`
+	FatPctOfCal       profileBandInput   `json:"fat_pct_of_cal"`
+	FiberGPer1000Kcal float64            `json:"fiber_g_per_1000_kcal"`
+	CarbsPctOfCal     profileBandInput   `json:"carbs_pct_of_cal"`
+	ActiveKcalMin     float64            `json:"active_kcal_min"`
+	WorkoutKcalMin    float64            `json:"workout_kcal_min"`
+	StepsMin          float64            `json:"steps_min"`
+	Modes             *profileModesInput `json:"modes,omitempty"`
 }
 
 // getHealthProfileInput is empty on purpose: the tool takes no arguments,
@@ -468,7 +484,7 @@ func main() {
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "get_health_profile",
-		Description: "Returns the server-side singleton health profile (goals, target bands and minimums) shared by the app and the agent. An absent profile returns the rollout defaults in the same shape, so readers never branch on existence. Fields: weight_goal_kg, protein_g{lo,hi}, fat_pct_of_cal{lo,hi}, fiber_g_per_1000_kcal, carbs_pct_of_cal{lo,hi}, active_kcal_min, workout_kcal_min, steps_min — plus updated_at once the profile has been written."},
+		Description: "Returns the server-side singleton health profile (goals, target bands, minimums and per-target modes) shared by the app and the agent. An absent profile returns the rollout defaults in the same shape, so readers never branch on existence. Fields: weight_goal_kg, protein_g{lo,hi}, fat_pct_of_cal{lo,hi}, fiber_g_per_1000_kcal, carbs_pct_of_cal{lo,hi}, active_kcal_min, workout_kcal_min, steps_min, modes{weight,protein,fat,fiber,active_kcal,workout_kcal,steps} (always all seven, manual|auto_maintain|auto_gains; manual keeps the configured target, the auto modes let the server resolve it from 30-day history) — plus updated_at once the profile has been written."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, _ getHealthProfileInput) (*mcp.CallToolResult, map[string]any, error) {
 			row, err := store.GetProfile(ctx)
 			if err != nil {
@@ -478,8 +494,20 @@ func main() {
 		})
 
 	mcp.AddTool(s, &mcp.Tool{Name: "update_health_profile",
-		Description: "FULL REPLACEMENT of the singleton health profile shared by the app and the agent: every field is required, there is no partial patch (read with get_health_profile, change, send the whole profile back). Validation: every number finite and >= 0, each band lo <= hi, fat_pct_of_cal/carbs_pct_of_cal inside 0..100, caps weight_goal_kg <= 500, protein_g/fiber_g_per_1000_kcal <= 10000, active_kcal_min/workout_kcal_min <= 100000, steps_min <= 1000000. Ask-gated. Returns the stored profile including updated_at."},
+		Description: "FULL REPLACEMENT of the singleton health profile shared by the app and the agent: every field is required except modes, there is no partial patch (read with get_health_profile, change, send the whole profile back). modes is optional: omitted (legacy payloads) defaults every target to manual; when present all seven keys are required and each is manual|auto_maintain|auto_gains (plain \"auto\" is rejected) — modes control how the server resolves targets from 30-day history. Validation: every number finite and >= 0, each band lo <= hi, fat_pct_of_cal/carbs_pct_of_cal inside 0..100, caps weight_goal_kg <= 500, protein_g/fiber_g_per_1000_kcal <= 10000, active_kcal_min/workout_kcal_min <= 100000, steps_min <= 1000000. Ask-gated. Returns the stored profile including updated_at."},
 		func(ctx context.Context, _ *mcp.CallToolRequest, in profileInput) (*mcp.CallToolResult, map[string]any, error) {
+			modes := healthcheck.AllManualModes()
+			if in.Modes != nil {
+				modes = healthcheck.Modes{
+					Weight:      in.Modes.Weight,
+					Protein:     in.Modes.Protein,
+					Fat:         in.Modes.Fat,
+					Fiber:       in.Modes.Fiber,
+					ActiveKcal:  in.Modes.ActiveKcal,
+					WorkoutKcal: in.Modes.WorkoutKcal,
+					Steps:       in.Modes.Steps,
+				}
+			}
 			row, err := store.UpdateProfile(ctx, healthcheck.Profile{
 				WeightGoalKg:      in.WeightGoalKg,
 				ProteinG:          healthcheck.Band{Lo: in.ProteinG.Lo, Hi: in.ProteinG.Hi},
@@ -489,6 +517,7 @@ func main() {
 				ActiveKcalMin:     in.ActiveKcalMin,
 				WorkoutKcalMin:    in.WorkoutKcalMin,
 				StepsMin:          in.StepsMin,
+				Modes:             modes,
 			})
 			if err != nil {
 				return fail(err)

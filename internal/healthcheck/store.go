@@ -1621,10 +1621,20 @@ func (s *Store) DailySummary(ctx context.Context, day string) (bson.M, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Only auto modes need the 30-day history: a manual-only profile keeps
+	// its old query count, and an empty history resolves to the manual
+	// values anyway.
+	var hist targetHistory
+	if AnyAutoMode(profile.Modes) {
+		hist, err = s.loadTargetHistory(ctx, day)
+		if err != nil {
+			return nil, err
+		}
+	}
 	out["targets"] = evaluateTargets(profile, targetDay{
 		totals: totals, macroCounts: macroCounts, foodCount: foodCount,
 		weightKg: weightKg, steps: steps, activeKcal: activeKcal, workoutKcal: workoutKcalOut,
-	}, personalRecords{activeKcal: activeRecord, workoutKcal: workoutRecord, steps: stepsRecord})
+	}, personalRecords{activeKcal: activeRecord, workoutKcal: workoutRecord, steps: stepsRecord}, hist)
 	return out, nil
 }
 
@@ -1706,20 +1716,25 @@ func partialMacro(counts map[string]int64, macro string, foodCount int64) bool {
 }
 
 // proteinTarget is a band target: the day's protein total against the
-// profile's gram range.
-func proteinTarget(day targetDay, p Profile) bson.M {
-	out := bson.M{"display": nil, "status": targetUnknown}
+// resolved gram range (the profile band in manual mode, the 30-day history
+// band in auto modes). The resolved band is always reported, even when the
+// day's total is unknown.
+func proteinTarget(day targetDay, p Profile, history ...targetHistory) bson.M {
+	hist := targetHistoryArg(history)
+	lo, hi := proteinResolved(p, hist)
+	out := bson.M{"display": nil, "status": targetUnknown,
+		"mode": targetMode(p.Modes.Protein), "lo": lo, "hi": hi}
 	v, ok := macroNum(day.totals, "protein")
 	if !ok {
 		return out
 	}
-	out["display"] = fmt.Sprintf("target %s–%s g", compactNum(p.ProteinG.Lo), compactNum(p.ProteinG.Hi))
+	out["display"] = fmt.Sprintf("target %s–%s g", compactNum(lo), compactNum(hi))
 	switch {
 	case partialMacro(day.macroCounts, "protein", day.foodCount):
 		out["status"] = targetPartial
-	case v < p.ProteinG.Lo:
+	case v < lo:
 		out["status"] = targetUnder
-	case v > p.ProteinG.Hi:
+	case v > hi:
 		out["status"] = targetOver
 	default:
 		out["status"] = targetIn
@@ -1729,9 +1744,12 @@ func proteinTarget(day targetDay, p Profile) bson.M {
 
 // fatTarget is a percent-of-calories band: it needs both the fat total and
 // a positive calorie total, since a percentage without its denominator is
-// unknowable.
-func fatTarget(day targetDay, p Profile) bson.M {
-	out := bson.M{"display": nil, "status": targetUnknown}
+// unknowable. The resolved band is always reported.
+func fatTarget(day targetDay, p Profile, history ...targetHistory) bson.M {
+	hist := targetHistoryArg(history)
+	lo, hi := fatResolved(p, hist)
+	out := bson.M{"display": nil, "status": targetUnknown,
+		"mode": targetMode(p.Modes.Fat), "lo": lo, "hi": hi}
 	fat, ok := macroNum(day.totals, "fat")
 	if !ok {
 		return out
@@ -1746,16 +1764,16 @@ func fatTarget(day targetDay, p Profile) bson.M {
 		out["status"] = targetPartial
 		return out
 	}
-	out["display"] = fmt.Sprintf("target %s–%s%% of cal", compactNum(p.FatPctOfCal.Lo), compactNum(p.FatPctOfCal.Hi))
+	out["display"] = fmt.Sprintf("target %s–%s%% of cal", compactNum(lo), compactNum(hi))
 	if partialMacro(day.macroCounts, "fat", day.foodCount) {
 		out["status"] = targetPartial
 		return out
 	}
 	pct := fat * 9 / cal * 100
 	switch {
-	case pct < p.FatPctOfCal.Lo:
+	case pct < lo:
 		out["status"] = targetUnder
-	case pct > p.FatPctOfCal.Hi:
+	case pct > hi:
 		out["status"] = targetOver
 	default:
 		out["status"] = targetIn
@@ -1765,9 +1783,13 @@ func fatTarget(day targetDay, p Profile) bson.M {
 
 // fiberTarget is an at-least rate: the target grams scale with the day's
 // calories, the display rounds to compact text, and comparison uses the
-// exact value (there is no upper bound, so reaching the rate is "in").
-func fiberTarget(day targetDay, p Profile) bson.M {
-	out := bson.M{"display": nil, "status": targetUnknown}
+// exact value (there is no upper bound, so reaching the rate is "in"). The
+// resolved rate is always reported.
+func fiberTarget(day targetDay, p Profile, history ...targetHistory) bson.M {
+	hist := targetHistoryArg(history)
+	rate := fiberResolved(p, hist)
+	out := bson.M{"display": nil, "status": targetUnknown,
+		"mode": targetMode(p.Modes.Fiber), "rate": rate}
 	fiber, ok := macroNum(day.totals, "fiber")
 	if !ok {
 		return out
@@ -1782,7 +1804,7 @@ func fiberTarget(day targetDay, p Profile) bson.M {
 		out["status"] = targetPartial
 		return out
 	}
-	want := p.FiberGPer1000Kcal * cal / 1000
+	want := rate * cal / 1000
 	out["display"] = "target ~" + compactNum(want) + " g"
 	switch {
 	case partialMacro(day.macroCounts, "fiber", day.foodCount):
@@ -1795,17 +1817,20 @@ func fiberTarget(day targetDay, p Profile) bson.M {
 	return out
 }
 
-// weightTarget compares the day's weight to the profile goal. "under"
+// weightTarget compares the day's weight to the resolved goal. "under"
 // means below the goal and "over" above it (the direction a loss target
 // moves); exactly on the goal is "in".
-func weightTarget(day targetDay, p Profile) bson.M {
-	out := bson.M{"display": nil, "status": targetUnknown}
+func weightTarget(day targetDay, p Profile, history ...targetHistory) bson.M {
+	hist := targetHistoryArg(history)
+	target := weightResolved(p, hist)
+	out := bson.M{"display": nil, "status": targetUnknown,
+		"mode": targetMode(p.Modes.Weight), "target": target}
 	kg, ok := targetNum(day.weightKg)
 	if !ok {
 		return out
 	}
-	delta := kg - p.WeightGoalKg
-	out["display"] = fmt.Sprintf("target %s kg, %+.1f", compactNum(p.WeightGoalKg), delta)
+	delta := kg - target
+	out["display"] = fmt.Sprintf("target %s kg, %+.1f", compactNum(target), delta)
 	switch {
 	case delta < 0:
 		out["status"] = targetUnder
@@ -1818,16 +1843,27 @@ func weightTarget(day targetDay, p Profile) bson.M {
 }
 
 // activityTarget evaluates a minimum-style target. min and personal_record
-// are always present (the record may be nil: no qualifying history), while
-// display/status stay unknown until the day itself measured something.
-func activityTarget(min float64, record, measured any, unit string) bson.M {
-	out := bson.M{"display": nil, "status": targetUnknown, "min": min, "personal_record": record}
+// are always present (the record may be nil: no qualifying history), plus
+// the mode and resolved threshold; display/status stay unknown until the day
+// itself measured something. The configured minimum is a floor in every
+// mode: the manual display is unchanged from before modes existed, and the
+// auto display names both the resolved target and that floor.
+func activityTarget(mode string, min float64, record, measured any, unit string, values []float64, pr *float64) bson.M {
+	mode = targetMode(mode)
+	target := activityResolved(mode, min, values, pr)
+	out := bson.M{"display": nil, "status": targetUnknown, "mode": mode,
+		"min": min, "personal_record": record, "target": target}
 	v, ok := targetNum(measured)
 	if !ok {
 		return out
 	}
-	out["display"] = "min " + compactNum(min) + " " + unit
-	if v >= min {
+	if mode == ModeManual {
+		out["display"] = "min " + compactNum(min) + " " + unit
+	} else {
+		out["display"] = "auto target " + compactNum(target) + " " + unit +
+			", min " + compactNum(min) + " " + unit
+	}
+	if v >= target {
 		out["status"] = targetIn
 	} else {
 		out["status"] = targetUnder
@@ -1836,16 +1872,22 @@ func activityTarget(min float64, record, measured any, unit string) bson.M {
 }
 
 // evaluateTargets resolves the seven daily targets. There is deliberately
-// no carbs target: carbs_pct_of_cal is stored but reserved, unevaluated.
-func evaluateTargets(p Profile, day targetDay, records personalRecords) bson.M {
+// no carbs target: carbs_pct_of_cal is stored but reserved, unevaluated. The
+// optional history is the 30-day window for auto modes; pre-history callers
+// pass none and keep the manual resolutions.
+func evaluateTargets(p Profile, day targetDay, records personalRecords, history ...targetHistory) bson.M {
+	hist := targetHistoryArg(history)
 	return bson.M{
-		"protein":      proteinTarget(day, p),
-		"fiber":        fiberTarget(day, p),
-		"fat":          fatTarget(day, p),
-		"weight":       weightTarget(day, p),
-		"active_kcal":  activityTarget(p.ActiveKcalMin, records.activeKcal, day.activeKcal, "kcal"),
-		"workout_kcal": activityTarget(p.WorkoutKcalMin, records.workoutKcal, day.workoutKcal, "kcal"),
-		"steps":        activityTarget(p.StepsMin, records.steps, day.steps, "steps"),
+		"protein": proteinTarget(day, p, hist),
+		"fiber":   fiberTarget(day, p, hist),
+		"fat":     fatTarget(day, p, hist),
+		"weight":  weightTarget(day, p, hist),
+		"active_kcal": activityTarget(p.Modes.ActiveKcal, p.ActiveKcalMin, records.activeKcal,
+			day.activeKcal, "kcal", activeKcalValues(hist), numPtr(records.activeKcal)),
+		"workout_kcal": activityTarget(p.Modes.WorkoutKcal, p.WorkoutKcalMin, records.workoutKcal,
+			day.workoutKcal, "kcal", workoutKcalValues(hist), numPtr(records.workoutKcal)),
+		"steps": activityTarget(p.Modes.Steps, p.StepsMin, records.steps,
+			day.steps, "steps", stepsValues(hist), numPtr(records.steps)),
 	}
 }
 

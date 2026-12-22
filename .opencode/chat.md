@@ -82,11 +82,21 @@ instead of round-tripping one at a time.
   reads as null on every scalar, never a measured zero) also carries the
   day's resolved targets, status and display strings, evaluated
   server-side from the health profile; read them from there rather than
-  restating target numbers from memory. `get_health_profile` /
+  restating target numbers from memory. Each target entry reports its
+  `mode`; protein/fat expose the resolved `lo`/`hi`, fiber the resolved
+  `rate`, weight the resolved `target`, and activity entries `min` (the
+  configured floor), `personal_record` (all-time max) and `target`
+  (resolved threshold, equal to `min` in manual mode). Auto modes
+  (`auto_maintain`/`auto_gains`) are recomputed on every read from the
+  30-day history window ending on the requested day and never stored;
+  manual mode keeps the configured values and display. `get_health_profile` /
   `update_health_profile` (ask-gated, full replacement) read and write the
-  one server-side profile (`hc_profile`, singleton `_id "profile"`);
-  activity targets pair the configured minimum with the derived all-time
-  `personal_record` (auto-adjustment is future work, #671).
+  one server-side profile (`hc_profile`, singleton `_id "profile"`),
+  including its per-target `modes` (`weight`, `protein`, `fat`, `fiber`,
+  `active_kcal`, `workout_kcal`, `steps`, each `manual`|`auto_maintain`|
+  `auto_gains` — no plain `auto`; carbs has no mode). Modes are optional
+  on update: omitted means all manual, but when present all seven keys
+  are required.
   Dedup caveat: an exact-duplicate same-day sleep/workout collides on purpose
   (double-submit protection) — vary any field, or delete and re-log, to
   record a genuine repeat.
@@ -158,7 +168,7 @@ of reaching for it. Money writes also prompt: `create_account`,
 `edit_transaction` already do), plus `edit_account`, `create_category`,
 `update_category` and `restore_transactions`. `update_health_profile` also
 prompts: it replaces the whole profile (ask-gated), so state every field
-being changed when the prompt appears.
+being changed — including any `modes` — when the prompt appears.
 
 `delete_transactions` dry-runs by default: it returns the rows it would
 remove and deletes nothing unless you pass `dry_run=false`. A live delete

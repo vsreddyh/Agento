@@ -165,7 +165,13 @@ workspace/portals + workspace/portfolio-resume stay on disk, orphaned (retired s
   (`HEALTH_HOST_PORT` remaps), single-password `PASSWORD`; the proxy (`:8080`,
   `APP_PORT` remaps) is the app's one URL and routes `/api/*` + `/health`.
   The health profile singleton is served at `GET`/`PUT /api/health/profile`
-  and is where daily health targets come from (`daily_summary` resolves it).
+  and is where daily health targets come from: it holds the target values
+  plus per-target `modes` (`manual`, `auto_maintain` or `auto_gains`), and
+  `daily_summary` resolves them server-side from the 30-day history window
+  (no resolved auto values are stored). Activity targets expose the
+  configured minimum as a floor and the all-time personal record as the
+  maximum. The modes live inside the same singleton, so the six
+  health-check collections are unchanged.
   health-api also owns the project-snooze ticker (an in-process goroutine, not
   a container): a `Paused` project with `snoozeAt` wakes to `Ongoing` at
   `snoozeAt - 1m` and is stamped with `snoozeFiredAt`, so the transition is
