@@ -1,9 +1,9 @@
 // Package healthcheck implements MongoDB storage for the health-check MCP:
 // hc_food_log (flat per-item rows), hc_weight (one row per date),
-// hc_days (sync scalars), hc_sleep (one row per session) and hc_workouts
-// (one row per workout).
+// hc_days (sync scalars), hc_sleep (one row per session), hc_workouts
+// (one row per workout) and hc_profile (the singleton health profile).
 //
-// All five collections are permanent: no TTL index, no prune tool, no
+// All six collections are permanent: no TTL index, no prune tool, no
 // retention job touches them. Deletes are hard deletes by id (food, sleep
 // entries, workouts) or by date (weight), and only on explicit request —
 // dry_run reports first, like miser-money's delete_transactions.
@@ -27,6 +27,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -46,6 +47,7 @@ const (
 	daysColl     = "hc_days"
 	sleepColl    = "hc_sleep"
 	workoutsColl = "hc_workouts"
+	profileColl  = "hc_profile"
 	// listCap bounds every list_* result. Food volume never justifies
 	// miser-style paging (limit/offset); a full page means narrow the dates.
 	listCap = 500
@@ -91,7 +93,7 @@ func fail(format string, args ...any) *StoreError {
 	return &StoreError{Msg: fmt.Sprintf(format, args...)}
 }
 
-// Store binds the five health collections.
+// Store binds the six health collections.
 type Store struct {
 	db       *mongoDrv.Database
 	food     *mongoDrv.Collection
@@ -99,6 +101,7 @@ type Store struct {
 	days     *mongoDrv.Collection
 	sleep    *mongoDrv.Collection
 	workouts *mongoDrv.Collection
+	profile  *mongoDrv.Collection
 }
 
 func New() (*Store, error) {
@@ -107,7 +110,8 @@ func New() (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: d, food: d.Collection(foodColl), weight: d.Collection(weightColl),
-		days: d.Collection(daysColl), sleep: d.Collection(sleepColl), workouts: d.Collection(workoutsColl)}
+		days: d.Collection(daysColl), sleep: d.Collection(sleepColl), workouts: d.Collection(workoutsColl),
+		profile: d.Collection(profileColl)}
 	if err := s.EnsureSchema(context.Background()); err != nil {
 		return nil, err
 	}
@@ -1521,7 +1525,9 @@ func checkWorkoutIn(w WorkoutIn) error {
 // hc_food_log by day, sleep hours derived from sessions, cal-out split
 // into workout_kcal + active_kcal lines. No single net — Health Connect
 // active calories already include exercise burn, so a net would
-// double-count every workout.
+// double-count every workout. targets resolves the profile's daily goals
+// against the day (activity entries also carry the all-time personal
+// record); missing data reads unknown, never a fake zero.
 func (s *Store) DailySummary(ctx context.Context, day string) (bson.M, error) {
 	day, err := mustDay(day)
 	if err != nil {
@@ -1591,10 +1597,292 @@ func (s *Store) DailySummary(ctx context.Context, day string) (bson.M, error) {
 		"sleep_hours": sleepHours, "sessions": sessions, "workouts": wos,
 		"steps": steps, "active_kcal": activeKcal, "weight": nil,
 		"cal_in": calIn, "workout_kcal": workoutKcalOut}
+	var weightKg any
 	if w != nil {
+		weightKg = w["kg"]
 		out["weight"] = bson.M{"date": w["date"], "kg": w["kg"], "createdAt": fmtDate(w["createdAt"])}
 	}
+	// Targets are additive: the summary keys above keep their exact
+	// null/partial contract, and each target resolves against the profile
+	// independently (unknown when the day has no measurement).
+	profile, err := s.getProfileStruct(ctx)
+	if err != nil {
+		return nil, err
+	}
+	activeRecord, err := s.maxDayField(ctx, "active_kcal")
+	if err != nil {
+		return nil, err
+	}
+	stepsRecord, err := s.maxDayField(ctx, "steps")
+	if err != nil {
+		return nil, err
+	}
+	workoutRecord, err := s.maxWorkoutDayKcal(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out["targets"] = evaluateTargets(profile, targetDay{
+		totals: totals, macroCounts: macroCounts, foodCount: foodCount,
+		weightKg: weightKg, steps: steps, activeKcal: activeKcal, workoutKcal: workoutKcalOut,
+	}, personalRecords{activeKcal: activeRecord, workoutKcal: workoutRecord, steps: stepsRecord})
 	return out, nil
+}
+
+// Target status values: the vocabulary of daily_summary's targets block.
+// "unknown" means the day has no measurement for the target (never a fake
+// zero), "partial" that a macro total is a lower bound (some foods logged
+// it, others did not) so under/over would overstate, and the rest compare
+// the measured value against the profile.
+const (
+	targetUnknown = "unknown"
+	targetPartial = "partial"
+	targetUnder   = "under"
+	targetIn      = "in"
+	targetOver    = "over"
+)
+
+// targetDay is one day's measured inputs for target evaluation, in
+// DailySummary's own shapes: totals/macroCounts from foodTotals, weight/
+// steps/active from their collections, workoutKcal nil when no workout
+// carried kcal.
+type targetDay struct {
+	totals      map[string]any
+	macroCounts map[string]int64
+	foodCount   int64
+	weightKg    any
+	steps       any
+	activeKcal  any
+	workoutKcal any
+}
+
+// personalRecords are the all-time maxima the activity targets show
+// beside their configured minimum. nil means no qualifying history yet.
+type personalRecords struct {
+	activeKcal  any
+	workoutKcal any
+	steps       any
+}
+
+// compactNum renders a target number for display: integral values as whole
+// numbers, otherwise up to two decimals with trailing zeros trimmed. The
+// defaults therefore read "104–143 g" and "8000 steps", not "104.0" or
+// "8000.00".
+func compactNum(v float64) string {
+	s := strconv.FormatFloat(v, 'f', 2, 64)
+	if strings.Contains(s, ".") {
+		s = strings.TrimRight(s, "0")
+		s = strings.TrimRight(s, ".")
+	}
+	return s
+}
+
+// targetNum reads a measurement as a number. nil, absent and non-numeric
+// all mean unknown: the null contract treats them alike.
+func targetNum(v any) (float64, bool) {
+	if v == nil {
+		return 0, false
+	}
+	f, err := validate.ToFloat(v)
+	if err != nil {
+		return 0, false
+	}
+	return f, true
+}
+
+// macroNum is targetNum for one macro key of a totals map.
+func macroNum(totals map[string]any, macro string) (float64, bool) {
+	if totals == nil {
+		return 0, false
+	}
+	return targetNum(totals[macro])
+}
+
+// partialMacro reports a lower-bound macro total: foods exist and fewer of
+// them logged this macro than there are foods. A zero/missing count is
+// partial too, but such a macro has no total, so evaluation short-circuits
+// to unknown before this matters.
+func partialMacro(counts map[string]int64, macro string, foodCount int64) bool {
+	return foodCount > 0 && counts[macro] < foodCount
+}
+
+// proteinTarget is a band target: the day's protein total against the
+// profile's gram range.
+func proteinTarget(day targetDay, p Profile) bson.M {
+	out := bson.M{"display": nil, "status": targetUnknown}
+	v, ok := macroNum(day.totals, "protein")
+	if !ok {
+		return out
+	}
+	out["display"] = fmt.Sprintf("target %s–%s g", compactNum(p.ProteinG.Lo), compactNum(p.ProteinG.Hi))
+	switch {
+	case partialMacro(day.macroCounts, "protein", day.foodCount):
+		out["status"] = targetPartial
+	case v < p.ProteinG.Lo:
+		out["status"] = targetUnder
+	case v > p.ProteinG.Hi:
+		out["status"] = targetOver
+	default:
+		out["status"] = targetIn
+	}
+	return out
+}
+
+// fatTarget is a percent-of-calories band: it needs both the fat total and
+// a positive calorie total, since a percentage without its denominator is
+// unknowable.
+func fatTarget(day targetDay, p Profile) bson.M {
+	out := bson.M{"display": nil, "status": targetUnknown}
+	fat, ok := macroNum(day.totals, "fat")
+	if !ok {
+		return out
+	}
+	cal, ok := macroNum(day.totals, "kcal")
+	if !ok || cal <= 0 {
+		return out
+	}
+	out["display"] = fmt.Sprintf("target %s–%s%% of cal", compactNum(p.FatPctOfCal.Lo), compactNum(p.FatPctOfCal.Hi))
+	if partialMacro(day.macroCounts, "fat", day.foodCount) {
+		out["status"] = targetPartial
+		return out
+	}
+	pct := fat * 9 / cal * 100
+	switch {
+	case pct < p.FatPctOfCal.Lo:
+		out["status"] = targetUnder
+	case pct > p.FatPctOfCal.Hi:
+		out["status"] = targetOver
+	default:
+		out["status"] = targetIn
+	}
+	return out
+}
+
+// fiberTarget is an at-least rate: the target grams scale with the day's
+// calories, the display rounds to compact text, and comparison uses the
+// exact value (there is no upper bound, so reaching the rate is "in").
+func fiberTarget(day targetDay, p Profile) bson.M {
+	out := bson.M{"display": nil, "status": targetUnknown}
+	fiber, ok := macroNum(day.totals, "fiber")
+	if !ok {
+		return out
+	}
+	cal, ok := macroNum(day.totals, "kcal")
+	if !ok || cal <= 0 {
+		return out
+	}
+	want := p.FiberGPer1000Kcal * cal / 1000
+	out["display"] = "target ~" + compactNum(want) + " g"
+	switch {
+	case partialMacro(day.macroCounts, "fiber", day.foodCount):
+		out["status"] = targetPartial
+	case fiber < want:
+		out["status"] = targetUnder
+	default:
+		out["status"] = targetIn
+	}
+	return out
+}
+
+// weightTarget compares the day's weight to the profile goal. "under"
+// means below the goal and "over" above it (the direction a loss target
+// moves); exactly on the goal is "in".
+func weightTarget(day targetDay, p Profile) bson.M {
+	out := bson.M{"display": nil, "status": targetUnknown}
+	kg, ok := targetNum(day.weightKg)
+	if !ok {
+		return out
+	}
+	delta := kg - p.WeightGoalKg
+	out["display"] = fmt.Sprintf("target %s kg, %+.1f", compactNum(p.WeightGoalKg), delta)
+	switch {
+	case delta < 0:
+		out["status"] = targetUnder
+	case delta > 0:
+		out["status"] = targetOver
+	default:
+		out["status"] = targetIn
+	}
+	return out
+}
+
+// activityTarget evaluates a minimum-style target. min and personal_record
+// are always present (the record may be nil: no qualifying history), while
+// display/status stay unknown until the day itself measured something.
+func activityTarget(min float64, record, measured any, unit string) bson.M {
+	out := bson.M{"display": nil, "status": targetUnknown, "min": min, "personal_record": record}
+	v, ok := targetNum(measured)
+	if !ok {
+		return out
+	}
+	out["display"] = "min " + compactNum(min) + " " + unit
+	if v >= min {
+		out["status"] = targetIn
+	} else {
+		out["status"] = targetUnder
+	}
+	return out
+}
+
+// evaluateTargets resolves the seven daily targets. There is deliberately
+// no carbs target: carbs_pct_of_cal is stored but reserved, unevaluated.
+func evaluateTargets(p Profile, day targetDay, records personalRecords) bson.M {
+	return bson.M{
+		"protein":      proteinTarget(day, p),
+		"fiber":        fiberTarget(day, p),
+		"fat":          fatTarget(day, p),
+		"weight":       weightTarget(day, p),
+		"active_kcal":  activityTarget(p.ActiveKcalMin, records.activeKcal, day.activeKcal, "kcal"),
+		"workout_kcal": activityTarget(p.WorkoutKcalMin, records.workoutKcal, day.workoutKcal, "kcal"),
+		"steps":        activityTarget(p.StepsMin, records.steps, day.steps, "steps"),
+	}
+}
+
+// maxDayField is an all-time personal record read straight from hc_days:
+// a numeric filter keeps corrupt non-numeric values out, and the DB sorts
+// descending and limits to one, so no rows are loaded. nil when no day
+// carries the field.
+func (s *Store) maxDayField(ctx context.Context, field string) (any, error) {
+	var row bson.M
+	err := s.days.FindOne(ctx, bson.M{field: bson.M{"$type": "number", "$gte": 0}},
+		options.FindOne().SetSort(bson.D{{Key: field, Value: -1}}).
+			SetProjection(bson.M{field: 1})).Decode(&row)
+	if err == mongoDrv.ErrNoDocuments {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if v, ok := targetNum(row[field]); ok {
+		return v, nil
+	}
+	return nil, nil
+}
+
+// maxWorkoutDayKcal is the all-time best daily workout-kcal total: rows
+// without kcal are ignored (unknown, not zero), per-day sums are grouped in
+// the DB (two workouts on one day add up), and only the maximum comes back.
+func (s *Store) maxWorkoutDayKcal(ctx context.Context) (any, error) {
+	cur, err := s.workouts.Aggregate(ctx, mongoDrv.Pipeline{
+		{{Key: "$match", Value: bson.M{"kcal": bson.M{"$type": "number", "$gte": 0}}}},
+		{{Key: "$group", Value: bson.M{"_id": "$day", "total": bson.M{"$sum": "$kcal"}}}},
+		{{Key: "$sort", Value: bson.D{{Key: "total", Value: -1}}}},
+		{{Key: "$limit", Value: 1}},
+	})
+	if err != nil {
+		return nil, err
+	}
+	defer cur.Close(ctx)
+	if !cur.Next(ctx) {
+		return nil, cur.Err()
+	}
+	var row bson.M
+	if err := cur.Decode(&row); err != nil {
+		return nil, err
+	}
+	if v, ok := targetNum(row["total"]); ok {
+		return v, nil
+	}
+	return nil, nil
 }
 
 func fval(v any) float64 {

@@ -67,7 +67,7 @@ instead of round-tripping one at a time.
   (name|updatedAt, default name) + `sort` (asc|desc, default asc), echoed back;
   unknown values fail on both layers. Omit a sort field to default it over
   MCP (blank is rejected by the exact enum, not defaulted).
-- **health-check** (17, all permanent — no prune, no TTL): flat food log, not
+- **health-check** (19, all permanent — no prune, no TTL): flat food log, not
   meals — `log_food` takes `what` (required) + free-text `qty`, optional
   estimated macros (`kcal/protein/carbs/fat/fiber`, absent means unknown, never
   zero), `note?`, `datetime?` (=now); `list_food` / `get_food` / `correct_food`
@@ -79,7 +79,14 @@ instead of round-tripping one at a time.
   `delete_workout`. `daily_summary` (food-derived cal-in with per-macro
   counts, so partial-macro days read as lower bounds; `workout_kcal` +
   `active_kcal` as separate cal-out lines, no single net; missing data
-  reads as null on every scalar, never a measured zero).
+  reads as null on every scalar, never a measured zero) also carries the
+  day's resolved targets, status and display strings, evaluated
+  server-side from the health profile; read them from there rather than
+  restating target numbers from memory. `get_health_profile` /
+  `update_health_profile` (ask-gated, full replacement) read and write the
+  one server-side profile (`hc_profile`, singleton `_id "profile"`);
+  activity targets pair the configured minimum with the derived all-time
+  `personal_record` (auto-adjustment is future work, #671).
   Dedup caveat: an exact-duplicate same-day sleep/workout collides on purpose
   (double-submit protection) — vary any field, or delete and re-log, to
   record a genuine repeat.
@@ -149,7 +156,9 @@ then delete only once the user confirms),
 of reaching for it. Money writes also prompt: `create_account`,
 `create_budget` and `update_budget` (like `log_transaction` and
 `edit_transaction` already do), plus `edit_account`, `create_category`,
-`update_category` and `restore_transactions`.
+`update_category` and `restore_transactions`. `update_health_profile` also
+prompts: it replaces the whole profile (ask-gated), so state every field
+being changed when the prompt appears.
 
 `delete_transactions` dry-runs by default: it returns the rows it would
 remove and deletes nothing unless you pass `dry_run=false`. A live delete
@@ -185,6 +194,7 @@ recent whatever".
 
 ## Interaction
 
-Free-form natural language. Targets: weight **65 kg**; protein **1.6–2.2 g/kg**;
-fat **25–35 %** of calories; fiber **14 g per 1000 kcal**. When the request is
-ambiguous, prefer a read before a write and ask one question.
+Free-form natural language. Targets come from the health profile, not from
+this file: read them with `get_health_profile` or from the resolved targets in
+`daily_summary`, and treat the profile as the truth when it changes. When the
+request is ambiguous, prefer a read before a write and ask one question.

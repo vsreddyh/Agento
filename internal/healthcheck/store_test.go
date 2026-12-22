@@ -664,3 +664,278 @@ func TestRecordSyncPreservesEntryDays(t *testing.T) {
 		}
 	}
 }
+
+// --- daily_summary targets ---------------------------------------------
+
+// targetOf pulls one named target out of a daily summary, failing on a
+// missing or malformed block.
+func targetOf(t *testing.T, sum bson.M, name string) bson.M {
+	t.Helper()
+	targets, ok := sum["targets"].(bson.M)
+	if !ok {
+		t.Fatalf("targets missing or not an object: %v", sum["targets"])
+	}
+	entry, ok := targets[name].(bson.M)
+	if !ok {
+		t.Fatalf("target %s missing or not an object: %v", name, targets[name])
+	}
+	return entry
+}
+
+// wantTarget asserts one target's status and display (nil means the
+// unknown contract: no measurement, no display).
+func wantTarget(t *testing.T, sum bson.M, name, status string, display any) bson.M {
+	t.Helper()
+	e := targetOf(t, sum, name)
+	if e["status"] != status {
+		t.Fatalf("%s status: got %v want %v (%v)", name, e["status"], status, e)
+	}
+	if e["display"] != display {
+		t.Fatalf("%s display: got %v want %v (%v)", name, e["display"], display, e)
+	}
+	return e
+}
+
+// wantActivity asserts a minimum-style target: status/display plus the
+// always-present configured minimum and all-time record.
+func wantActivity(t *testing.T, sum bson.M, name, status string, display any, min float64, record any) {
+	t.Helper()
+	e := wantTarget(t, sum, name, status, display)
+	if e["min"] != min {
+		t.Fatalf("%s min: got %v want %v", name, e["min"], min)
+	}
+	if e["personal_record"] != record {
+		t.Fatalf("%s personal_record: got %v want %v", name, e["personal_record"], record)
+	}
+}
+
+// cleanTargetDay wipes one day from every collection target evaluation
+// reads; cleanDay misses hc_weight because no other summary test uses it.
+func cleanTargetDay(t *testing.T, s *Store, ctx context.Context, day string) {
+	t.Helper()
+	cleanDay(t, s, ctx, day)
+	if _, err := s.weight.DeleteMany(ctx, bson.M{"date": day}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// wipeTargetHistory clears the collections the all-time personal records
+// read, so a leftover row from an aborted run cannot outrank the values a
+// test inserts. Tests in one package run sequentially against the
+// dedicated healthcheck_test database, so this is safe.
+func wipeTargetHistory(t *testing.T, s *Store, ctx context.Context) {
+	t.Helper()
+	for _, col := range []*mongoDrv.Collection{s.days, s.workouts} {
+		if _, err := col.DeleteMany(ctx, bson.M{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Default profile: every target resolves with the documented default strings,
+// and the whole status vocabulary (under/in/over) shows up across two days.
+func TestDailySummaryTargetsDefaultProfile(t *testing.T) {
+	s := testStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	dayA, dayB := "2026-11-01", "2026-11-02"
+	wipeTargetHistory(t, s, ctx)
+	cleanProfile(t, s, ctx)
+	for _, d := range []string{dayA, dayB} {
+		cleanTargetDay(t, s, ctx, d)
+	}
+	defer func() {
+		for _, d := range []string{dayA, dayB} {
+			cleanTargetDay(t, s, ctx, d)
+		}
+		cleanProfile(t, s, ctx)
+	}()
+
+	dtA, _ := time.Parse(time.RFC3339, "2026-11-01T12:00:00Z")
+	if _, err := s.LogFood(ctx, dayA, dtA, "thali", "",
+		map[string]float64{"kcal": 2000, "protein": 150, "fat": 70, "fiber": 30}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LogWeight(ctx, dayA, 65.5); err != nil {
+		t.Fatal(err)
+	}
+	stepsA, activeA, workoutA := 9000, 250.0, 350.0
+	if _, err := s.RecordSync(ctx, SyncRecord{Date: dayA, Steps: &stepsA, ActiveKcal: &activeA}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LogWorkout(ctx, dayA, "run", 30, &workoutA); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := s.DailySummary(ctx, dayA)
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets, _ := sum["targets"].(bson.M)
+	if len(targets) != 7 {
+		t.Fatalf("exactly seven targets expected: %v", targets)
+	}
+	if _, ok := targets["carbs"]; ok {
+		t.Fatalf("carbs is reserved, not evaluated: %v", targets)
+	}
+	wantTarget(t, sum, "protein", targetOver, "target 104–143 g")
+	wantTarget(t, sum, "fat", targetIn, "target 25–35% of cal")
+	wantTarget(t, sum, "fiber", targetIn, "target ~28 g")
+	wantTarget(t, sum, "weight", targetOver, "target 65 kg, +0.5")
+	wantActivity(t, sum, "active_kcal", targetUnder, "min 300 kcal", 300, 250.0)
+	wantActivity(t, sum, "workout_kcal", targetIn, "min 300 kcal", 300, 350.0)
+	wantActivity(t, sum, "steps", targetIn, "min 8000 steps", 8000, 9000.0)
+
+	dtB, _ := time.Parse(time.RFC3339, "2026-11-02T12:00:00Z")
+	if _, err := s.LogFood(ctx, dayB, dtB, "salad", "",
+		map[string]float64{"kcal": 1000, "protein": 90, "fat": 20, "fiber": 5}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LogWeight(ctx, dayB, 64); err != nil {
+		t.Fatal(err)
+	}
+	stepsB, activeB, workoutB := 3000, 500.0, 100.0
+	if _, err := s.RecordSync(ctx, SyncRecord{Date: dayB, Steps: &stepsB, ActiveKcal: &activeB}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LogWorkout(ctx, dayB, "walk", 20, &workoutB); err != nil {
+		t.Fatal(err)
+	}
+	sum, err = s.DailySummary(ctx, dayB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTarget(t, sum, "protein", targetUnder, "target 104–143 g")
+	wantTarget(t, sum, "fat", targetUnder, "target 25–35% of cal")
+	wantTarget(t, sum, "fiber", targetUnder, "target ~14 g")
+	wantTarget(t, sum, "weight", targetUnder, "target 65 kg, -1.0")
+	// Records are all-time maxima across days, not today's value.
+	wantActivity(t, sum, "active_kcal", targetIn, "min 300 kcal", 300, 500.0)
+	wantActivity(t, sum, "workout_kcal", targetUnder, "min 300 kcal", 300, 350.0)
+	wantActivity(t, sum, "steps", targetUnder, "min 8000 steps", 8000, 9000.0)
+}
+
+// Partial macro totals are lower bounds: the status stays "partial" (with
+// the target display) even when the logged value alone would read over/in.
+func TestDailySummaryTargetsPartialMacros(t *testing.T) {
+	s := testStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	day := "2026-11-03"
+	wipeTargetHistory(t, s, ctx)
+	cleanProfile(t, s, ctx)
+	cleanTargetDay(t, s, ctx, day)
+	defer func() {
+		cleanTargetDay(t, s, ctx, day)
+		cleanProfile(t, s, ctx)
+	}()
+
+	dt, _ := time.Parse(time.RFC3339, "2026-11-03T12:00:00Z")
+	if _, err := s.LogFood(ctx, day, dt, "shake", "",
+		map[string]float64{"kcal": 2000, "protein": 500, "fat": 100, "fiber": 100}, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LogFood(ctx, day, dt, "tea", "", nil, ""); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := s.DailySummary(ctx, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantTarget(t, sum, "protein", targetPartial, "target 104–143 g")
+	wantTarget(t, sum, "fat", targetPartial, "target 25–35% of cal")
+	wantTarget(t, sum, "fiber", targetPartial, "target ~28 g")
+}
+
+// An empty day leaves every target unmeasured (nil display, unknown), but
+// the activity entries still carry the configured minimum and the all-time
+// record derived from other days.
+func TestDailySummaryTargetsMissingMeasurements(t *testing.T) {
+	s := testStore(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	day, hist := "2026-11-05", "2026-11-04"
+	wipeTargetHistory(t, s, ctx)
+	cleanProfile(t, s, ctx)
+	for _, d := range []string{day, hist} {
+		cleanTargetDay(t, s, ctx, d)
+	}
+	defer func() {
+		for _, d := range []string{day, hist} {
+			cleanTargetDay(t, s, ctx, d)
+		}
+		cleanProfile(t, s, ctx)
+	}()
+
+	steps, active := 12000, 700.0
+	if _, err := s.RecordSync(ctx, SyncRecord{Date: hist, Steps: &steps, ActiveKcal: &active}); err != nil {
+		t.Fatal(err)
+	}
+	// Two workouts on one day: the record is their daily sum (600), which
+	// is above either single workout.
+	if _, err := s.LogWorkout(ctx, hist, "run", 30, fptr(200)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.LogWorkout(ctx, hist, "lift", 20, fptr(400)); err != nil {
+		t.Fatal(err)
+	}
+
+	sum, err := s.DailySummary(ctx, day)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"protein", "fat", "fiber", "weight"} {
+		wantTarget(t, sum, name, targetUnknown, nil)
+	}
+	wantActivity(t, sum, "active_kcal", targetUnknown, nil, 300, 700.0)
+	wantActivity(t, sum, "workout_kcal", targetUnknown, nil, 300, 600.0)
+	wantActivity(t, sum, "steps", targetUnknown, nil, 8000, 12000.0)
+}
+
+// Compact formatting: integral values stay whole, fractions trim to at most
+// two decimals.
+func TestCompactNum(t *testing.T) {
+	cases := []struct {
+		in   float64
+		want string
+	}{
+		{104, "104"}, {143, "143"}, {0, "0"}, {8000, "8000"},
+		{25.5, "25.5"}, {25.25, "25.25"}, {29.4, "29.4"}, {1.239, "1.24"},
+	}
+	for _, c := range cases {
+		if got := compactNum(c.in); got != c.want {
+			t.Fatalf("compactNum(%v) = %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
+// In-band values (and exact minima / exactly on the weight goal) read "in".
+func TestEvaluateTargetsInBand(t *testing.T) {
+	day := targetDay{
+		totals:      map[string]any{"kcal": 2000.0, "protein": 120.0, "fat": 70.0, "fiber": 28.0},
+		macroCounts: map[string]int64{"kcal": 1, "protein": 1, "fat": 1, "fiber": 1},
+		foodCount:   1, weightKg: 65.0, steps: 8000, activeKcal: 300.0, workoutKcal: 300.0,
+	}
+	got := evaluateTargets(DefaultProfile(), day,
+		personalRecords{activeKcal: 300.0, workoutKcal: 300.0, steps: 8000})
+	for _, name := range []string{"protein", "fat", "fiber", "weight", "active_kcal", "workout_kcal", "steps"} {
+		if e := got[name].(bson.M); e["status"] != targetIn {
+			t.Fatalf("%s at its target: %v", name, e)
+		}
+	}
+	if e := got["weight"].(bson.M); e["display"] != "target 65 kg, +0.0" {
+		t.Fatalf("weight zero delta display: %v", e)
+	}
+}
+
+// A fractional fiber target keeps its decimals instead of rounding away.
+func TestFiberTargetFractionalDisplay(t *testing.T) {
+	day := targetDay{
+		totals:      map[string]any{"kcal": 2100.0, "fiber": 30.0},
+		macroCounts: map[string]int64{"kcal": 1, "fiber": 1},
+		foodCount:   1,
+	}
+	e := fiberTarget(day, DefaultProfile())
+	if e["display"] != "target ~29.4 g" || e["status"] != targetIn {
+		t.Fatalf("fiber: %v", e)
+	}
+}

@@ -1,8 +1,10 @@
 package com.vishnu.agento
 
 import android.content.Context
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import androidx.compose.runtime.Immutable
@@ -15,6 +17,32 @@ data class HealthWorkout(
     val type: String = "",
     val minutes: Double? = null,
     val kcal: Double? = null,
+)
+
+/** One goal row from the server's daily summary: the rendered line, a
+ * status word, the target floor and the user's best. Every field is
+ * optional because an older or partial payload may omit it.
+ */
+@Immutable
+data class HealthTarget(
+    val display: String? = null,
+    val status: String = "unknown",
+    val min: Double? = null,
+    val personalRecord: Double? = null,
+)
+
+/** The daily-summary goal rows, one per tracked metric. A missing entry
+ * stays null rather than becoming a zero target.
+ */
+@Immutable
+data class HealthTargets(
+    val protein: HealthTarget? = null,
+    val fiber: HealthTarget? = null,
+    val fat: HealthTarget? = null,
+    val weight: HealthTarget? = null,
+    val activeKcal: HealthTarget? = null,
+    val workoutKcal: HealthTarget? = null,
+    val steps: HealthTarget? = null,
 )
 
 /** One day's health rollup. Every scalar is nullable: missing data reads
@@ -42,6 +70,7 @@ data class HealthDay(
     val activeKcal: Double? = null,
     val steps: Long? = null,
     val weightKg: Double? = null,
+    val targets: HealthTargets? = null,
 )
 
 internal fun parseHealthWorkout(o: JSONObject): HealthWorkout {
@@ -54,6 +83,42 @@ internal fun parseHealthWorkout(o: JSONObject): HealthWorkout {
         type = o.optString("type", ""),
         minutes = num("minutes"),
         kcal = num("kcal"),
+    )
+}
+
+/** Lenient target-row read: a wrong-typed or missing field yields its
+ * default (null display/min/record, status "unknown") instead of
+ * throwing, because one odd goal row must not hide the whole day.
+ */
+internal fun parseHealthTarget(o: JSONObject): HealthTarget {
+    fun num(key: String): Double? {
+        if (o.isNull(key)) return null
+        return (o.opt(key) as? Number)?.toDouble()
+    }
+    val display = if (o.isNull("display")) null else o.opt("display") as? String
+    val status = if (o.isNull("status")) "" else o.optString("status", "")
+    return HealthTarget(
+        display = display,
+        status = status.ifBlank { "unknown" },
+        min = num("min"),
+        personalRecord = num("personal_record"),
+    )
+}
+
+/** Target rows from a daily-summary `targets` object. A non-object entry
+ * is skipped (stays null) rather than failing the day.
+ */
+internal fun parseHealthTargets(o: JSONObject): HealthTargets {
+    fun entry(key: String): HealthTarget? =
+        o.optJSONObject(key)?.let { parseHealthTarget(it) }
+    return HealthTargets(
+        protein = entry("protein"),
+        fiber = entry("fiber"),
+        fat = entry("fat"),
+        weight = entry("weight"),
+        activeKcal = entry("active_kcal"),
+        workoutKcal = entry("workout_kcal"),
+        steps = entry("steps"),
     )
 }
 
@@ -113,6 +178,7 @@ internal fun parseHealthDay(body: String): HealthDay {
             if (!w.isNull("kg")) weightKg = (w.opt("kg") as? Number)?.toDouble()
         }
     }
+    val targets = root.optJSONObject("targets")?.let { parseHealthTargets(it) }
     return HealthDay(
         day = day,
         foodCount = lng("foods") ?: 0L,
@@ -133,6 +199,7 @@ internal fun parseHealthDay(body: String): HealthDay {
         activeKcal = num("active_kcal"),
         steps = lng("steps"),
         weightKg = weightKg,
+        targets = targets,
     )
 }
 
@@ -164,6 +231,83 @@ internal fun parseHealthWeights(body: String): List<HealthWeight> {
     }
 }
 
+/** One inclusive numeric band (low..high) from the health profile. */
+@Immutable
+data class HealthBand(
+    val lo: Double = 0.0,
+    val hi: Double = 0.0,
+)
+
+/** The user's health goals, as stored by the server. Every field defaults
+ * to a neutral zero so a caller can build one up field by field.
+ */
+@Immutable
+data class HealthProfile(
+    val weightGoalKg: Double = 0.0,
+    val proteinG: HealthBand = HealthBand(),
+    val fatPctOfCal: HealthBand = HealthBand(),
+    val fiberGPer1000Kcal: Double = 0.0,
+    val carbsPctOfCal: HealthBand = HealthBand(),
+    val activeKcalMin: Double = 0.0,
+    val workoutKcalMin: Double = 0.0,
+    val stepsMin: Double = 0.0,
+)
+
+/** The profile fields as the PUT body: snake_case keys, no envelope. */
+internal fun healthProfileJson(profile: HealthProfile): JSONObject = JSONObject()
+    .put("weight_goal_kg", profile.weightGoalKg)
+    .put(
+        "protein_g",
+        JSONObject().put("lo", profile.proteinG.lo).put("hi", profile.proteinG.hi),
+    )
+    .put(
+        "fat_pct_of_cal",
+        JSONObject().put("lo", profile.fatPctOfCal.lo).put("hi", profile.fatPctOfCal.hi),
+    )
+    .put("fiber_g_per_1000_kcal", profile.fiberGPer1000Kcal)
+    .put(
+        "carbs_pct_of_cal",
+        JSONObject().put("lo", profile.carbsPctOfCal.lo).put("hi", profile.carbsPctOfCal.hi),
+    )
+    .put("active_kcal_min", profile.activeKcalMin)
+    .put("workout_kcal_min", profile.workoutKcalMin)
+    .put("steps_min", profile.stepsMin)
+
+/** Parses the profile envelope (`{"ok":true,"profile":{…}}`). Unlike the
+ * day parser, a malformed profile is a hard error: the PUT screen must
+ * never silently save zeros over real goals. `updated_at` is ignored.
+ */
+internal fun parseHealthProfile(body: String): HealthProfile {
+    val root = runCatching { JSONObject(body) }.getOrNull()
+        ?: throw RuntimeException(HEALTH_SHAPE_ERROR)
+    val p = root.optJSONObject("profile")
+        ?: throw RuntimeException(HEALTH_SHAPE_ERROR)
+    fun num(key: String): Double {
+        if (p.isNull(key)) throw RuntimeException(HEALTH_SHAPE_ERROR)
+        return (p.opt(key) as? Number)?.toDouble()
+            ?: throw RuntimeException(HEALTH_SHAPE_ERROR)
+    }
+    fun band(key: String): HealthBand {
+        val o = p.optJSONObject(key) ?: throw RuntimeException(HEALTH_SHAPE_ERROR)
+        fun side(k: String): Double {
+            if (o.isNull(k)) throw RuntimeException(HEALTH_SHAPE_ERROR)
+            return (o.opt(k) as? Number)?.toDouble()
+                ?: throw RuntimeException(HEALTH_SHAPE_ERROR)
+        }
+        return HealthBand(lo = side("lo"), hi = side("hi"))
+    }
+    return HealthProfile(
+        weightGoalKg = num("weight_goal_kg"),
+        proteinG = band("protein_g"),
+        fatPctOfCal = band("fat_pct_of_cal"),
+        fiberGPer1000Kcal = num("fiber_g_per_1000_kcal"),
+        carbsPctOfCal = band("carbs_pct_of_cal"),
+        activeKcalMin = num("active_kcal_min"),
+        workoutKcalMin = num("workout_kcal_min"),
+        stepsMin = num("steps_min"),
+    )
+}
+
 /** One message for a server that does not speak the health shape. No
  * upgrade direction here: ErrorCard pairs the raw with friendlyError's
  * unexpected-shape arm (check for a newer app), so naming the server
@@ -171,10 +315,12 @@ internal fun parseHealthWeights(body: String): List<HealthWeight> {
 internal const val HEALTH_SHAPE_ERROR =
     "Unexpected response shape — the server sent no health data."
 
+private val HEALTH_JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
+
 /**
  * Health client over health-api (`/api/health`, same bearer auth as the
- * other health-api clients). Today the app needs one verb: the day
- * rollup the Health page renders as today cards.
+ * other health-api clients): the day rollup the Health page renders as
+ * today cards (GET daily-summary) and the saved goals (GET/PUT profile).
  */
 class HealthApi(context: Context) {
 
@@ -189,6 +335,62 @@ class HealthApi(context: Context) {
     private fun base(): String = ServerEndpoint.base(prefs)
 
     private fun password(): String = ServerEndpoint.password(prefs)
+
+    /** GET (body null) or PUT the profile, returning the raw envelope. Same
+     * error contract as the other health routes: a 404 names the server
+     * update, everything else carries the server's `detail` (truncated).
+     */
+    private fun profileRequest(method: String, body: JSONObject?): Result<String> {
+        val base = base()
+        if (base.isEmpty()) {
+            return Result.failure(IllegalStateException(ServerEndpoint.UNCONFIGURED))
+        }
+        return runCatching {
+            val builder = Request.Builder()
+                .url(base + "/api/health/profile")
+                .header("Authorization", "Bearer ${password()}")
+            if (method == "PUT") {
+                builder.put(
+                    (body ?: JSONObject()).toString().toRequestBody(HEALTH_JSON_MEDIA),
+                )
+            } else {
+                builder.get()
+            }
+            http.newCall(builder.build()).execute().use { response ->
+                val text = response.body?.string() ?: ""
+                if (!response.isSuccessful) {
+                    // Same pre-Phase-C story as dailySummary: a 404 means
+                    // the server predates the endpoint, so the update
+                    // direction is the server's. No "404"/"not found"
+                    // tokens, or friendlyError would misroute it app-side.
+                    if (response.code == 404) {
+                        throw RuntimeException("This health endpoint needs a newer server — update the server, then retry.")
+                    }
+                    val detail = runCatching { JSONObject(text).optString("detail", "") }.getOrElse { "" }
+                    val msg = if (detail.isNotBlank()) detail else text
+                    throw RuntimeException("HTTP ${response.code}: ${msg.take(200)}")
+                }
+                text
+            }
+        }
+    }
+
+    /** Parses the profile envelope both verbs answer with, so the wire
+     * shape has one home next to the call that reads it. */
+    private fun parseProfileBody(text: String): HealthProfile = parseHealthProfile(text)
+
+    /** The saved health profile (goals, bands and activity minimums). */
+    suspend fun getProfile(): Result<HealthProfile> =
+        withContext(Dispatchers.IO) {
+            profileRequest("GET", null).mapCatching { parseProfileBody(it) }
+        }
+
+    /** Replaces the whole profile and returns what the server stored. */
+    suspend fun updateProfile(profile: HealthProfile): Result<HealthProfile> =
+        withContext(Dispatchers.IO) {
+            profileRequest("PUT", healthProfileJson(profile))
+                .mapCatching { parseProfileBody(it) }
+        }
 
     /** The day rollup for one YYYY-MM-DD date (usually today, IST). */
     suspend fun dailySummary(day: String): Result<HealthDay> =

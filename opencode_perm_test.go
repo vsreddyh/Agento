@@ -16,8 +16,8 @@ package agento_test
 //
 // Sensitivity record (what prompts): money writes, account lifecycle
 // (`create_account`/`archive_account`), every `delete_*`, destructive
-// rewrites (`edit_transaction`, plus health-check's `correct_*` via the
-// `*correct_*` patterns). The harness cannot
+// rewrites (`edit_transaction`, health-check's `correct_*`, and the
+// full-replacement `update_health_profile`). The harness cannot
 // see arguments, so even a dry_run=true delete reports prompts.
 //
 // Servers registered under `cmd/*` are not the whole agent surface: the
@@ -56,6 +56,7 @@ var expectedAsk = []string{
 	"*restore_transactions*",
 	"*update_budget*",
 	"*update_category*",
+	"*update_health_profile*",
 }
 
 // workspaceMCPWriteTools is the external Gmail server's write surface: the two
@@ -81,7 +82,7 @@ var freeTools = map[string][]string{
 		"add_recipe", "get_recipe", "list_recipes", "update_recipe"},
 	"health-check": {"log_food", "list_food", "get_food", "log_weight",
 		"list_weight", "log_sleep", "list_sleep", "log_workout",
-		"list_workouts", "daily_summary"},
+		"list_workouts", "daily_summary", "get_health_profile"},
 	"task-manager": {"create_task", "list_tasks", "get_task", "update_task",
 		"complete_task", "skip_task", "reopen_task", "duplicate_task", "task_history"},
 	"project-manager": {"create_project", "list_projects", "get_project", "update_project"},
