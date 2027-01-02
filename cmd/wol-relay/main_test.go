@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -228,6 +229,148 @@ func TestStatusTracksHeartbeat(t *testing.T) {
 	c.advance(activeWindow + time.Second)
 	if w := do(h, http.MethodGet, "/status", testToken); !strings.Contains(w.Body.String(), `"active":false`) {
 		t.Fatalf("after expiry: got %s, want active=false", w.Body.String())
+	}
+}
+
+func TestSleepDeliveryMarksAsleepWithinGrace(t *testing.T) {
+	r, c := newTestRelay()
+	h := r.routes()
+	if w := do(h, http.MethodPost, "/heartbeat", testToken); w.Code != http.StatusOK {
+		t.Fatalf("heartbeat: got %d", w.Code)
+	}
+	if w := do(h, http.MethodGet, "/status", testToken); !strings.Contains(w.Body.String(), `"active":true`) {
+		t.Fatalf("before sleep: got %s", w.Body.String())
+	}
+	if w := do(h, http.MethodPost, "/sleep", testToken); w.Code != http.StatusAccepted {
+		t.Fatalf("sleep: got %d", w.Code)
+	}
+	w := do(h, http.MethodGet, "/agent/poll", testToken)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"action":"sleep"`) {
+		t.Fatalf("agent poll: got %d %s", w.Code, w.Body.String())
+	}
+	// A brief grace lets a preflight refusal beat the asleep claim; well
+	// before the 60s heartbeat window and the app's 5s poll.
+	c.advance(sleepGrace - time.Second)
+	if w := do(h, http.MethodGet, "/status", testToken); !strings.Contains(w.Body.String(), `"active":true`) {
+		t.Fatalf("within grace: got %s, want active=true", w.Body.String())
+	}
+	c.advance(time.Second)
+	if w := do(h, http.MethodGet, "/status", testToken); !strings.Contains(w.Body.String(), `"active":false`) {
+		t.Fatalf("after grace: got %s, want active=false", w.Body.String())
+	}
+	c.advance(time.Second)
+	if w := do(h, http.MethodGet, "/status", testToken); !strings.Contains(w.Body.String(), `"active":false`) {
+		t.Fatalf("within activeWindow: got %s, want active=false", w.Body.String())
+	}
+	// A suspend refused by a sleep inhibitor self-heals on the next heartbeat.
+	if w := do(h, http.MethodPost, "/heartbeat", testToken); w.Code != http.StatusOK {
+		t.Fatalf("recovery beat: got %d", w.Code)
+	}
+	if w := do(h, http.MethodGet, "/status", testToken); !strings.Contains(w.Body.String(), `"active":true`) {
+		t.Fatalf("after recovery: got %s, want active=true", w.Body.String())
+	}
+	// The window still covers an agent that disappears without a sleep command.
+	c.advance(activeWindow + time.Second)
+	if w := do(h, http.MethodGet, "/status", testToken); !strings.Contains(w.Body.String(), `"active":false`) {
+		t.Fatalf("after expiry: got %s, want active=false", w.Body.String())
+	}
+}
+
+func TestHeartbeatReasonReportedAndCleared(t *testing.T) {
+	r, c := newTestRelay()
+	h := r.routes()
+	heartbeat := func(reason string) {
+		t.Helper()
+		body := ""
+		if reason != "" {
+			body = url.Values{"reason": {reason}}.Encode()
+		}
+		req := httptest.NewRequest(http.MethodPost, "/heartbeat", strings.NewReader(body))
+		req.Header.Set("X-Wol-Token", testToken)
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("heartbeat %q: got %d %s", reason, w.Code, w.Body.String())
+		}
+	}
+	const noNic = "no wired adapter attached"
+	heartbeat(noNic)
+	w := do(h, http.MethodGet, "/status", testToken)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"active":true`) ||
+		!strings.Contains(w.Body.String(), `"reason":"`+noNic+`"`) {
+		t.Fatalf("with reason: got %s", w.Body.String())
+	}
+	// Delivering a sleep clears the stale reason and marks the laptop asleep.
+	if w := do(h, http.MethodPost, "/sleep", testToken); w.Code != http.StatusAccepted {
+		t.Fatalf("sleep: got %d", w.Code)
+	}
+	if w := do(h, http.MethodGet, "/agent/poll", testToken); w.Code != http.StatusOK {
+		t.Fatalf("agent poll: got %d", w.Code)
+	}
+	c.advance(sleepGrace)
+	w = do(h, http.MethodGet, "/status", testToken)
+	if !strings.Contains(w.Body.String(), `"active":false`) || strings.Contains(w.Body.String(), `"reason"`) {
+		t.Fatalf("after sleep delivery: got %s", w.Body.String())
+	}
+	// Preflight refusal reports the reason and restores active=true.
+	heartbeat(noNic)
+	w = do(h, http.MethodGet, "/status", testToken)
+	if !strings.Contains(w.Body.String(), `"active":true`) || !strings.Contains(w.Body.String(), `"reason":"`+noNic+`"`) {
+		t.Fatalf("after refusal: got %s", w.Body.String())
+	}
+	// A plain heartbeat clears it.
+	heartbeat("")
+	w = do(h, http.MethodGet, "/status", testToken)
+	if strings.Contains(w.Body.String(), `"reason"`) {
+		t.Fatalf("reason survived plain beat: %s", w.Body.String())
+	}
+	// ?reason= also works for a manual probe, and oversized notes are capped.
+	w = do(h, http.MethodPost, "/heartbeat?reason="+url.QueryEscape(strings.Repeat("x", maxReasonBytes+50)), testToken)
+	if w.Code != http.StatusOK {
+		t.Fatalf("query reason: got %d", w.Code)
+	}
+	w = do(h, http.MethodGet, "/status", testToken)
+	if !strings.Contains(w.Body.String(), `"`+strings.Repeat("x", maxReasonBytes)+`"`) ||
+		strings.Contains(w.Body.String(), strings.Repeat("x", maxReasonBytes+1)) {
+		t.Fatalf("reason not capped: %s", w.Body.String())
+	}
+	// A reason must not outlive the heartbeat window as active=false.
+	c.advance(activeWindow + time.Second)
+	w = do(h, http.MethodGet, "/status", testToken)
+	if !strings.Contains(w.Body.String(), `"active":false`) || strings.Contains(w.Body.String(), `"reason"`) {
+		t.Fatalf("after window expiry: got %s", w.Body.String())
+	}
+}
+
+// A preflight refusal reported during sleepGrace must win over the asleep
+// marker: the app must never see active=false for a refused sleep (#724 review).
+func TestPreflightRefusalBeatsSleepGrace(t *testing.T) {
+	r, c := newTestRelay()
+	h := r.routes()
+	if w := do(h, http.MethodPost, "/heartbeat", testToken); w.Code != http.StatusOK {
+		t.Fatalf("heartbeat: got %d", w.Code)
+	}
+	if w := do(h, http.MethodPost, "/sleep", testToken); w.Code != http.StatusAccepted {
+		t.Fatalf("sleep: got %d", w.Code)
+	}
+	if w := do(h, http.MethodGet, "/agent/poll", testToken); w.Code != http.StatusOK {
+		t.Fatalf("agent poll: got %d", w.Code)
+	}
+	const reason = "no wired adapter attached"
+	body := url.Values{"reason": {reason}}.Encode()
+	req := httptest.NewRequest(http.MethodPost, "/heartbeat", strings.NewReader(body))
+	req.Header.Set("X-Wol-Token", testToken)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("refusal beat: got %d", w.Code)
+	}
+	c.advance(sleepGrace + time.Second)
+	w = do(h, http.MethodGet, "/status", testToken)
+	if !strings.Contains(w.Body.String(), `"active":true`) || !strings.Contains(w.Body.String(), `"reason":"`+reason+`"`) {
+		t.Fatalf("after refusal: got %s, want active=true with reason", w.Body.String())
 	}
 }
 

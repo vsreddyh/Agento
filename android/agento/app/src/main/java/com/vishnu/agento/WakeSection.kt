@@ -59,13 +59,17 @@ internal fun WakeSection() {
             if (wasNull) loading = true
             DeviceApi(context).status().fold(
                 onSuccess = {
+                    val previousReason = status?.reason
                     status = it
                     readError = ""
                     // Recovering from the Retry screen: the discarded state
                     // took its command error with it, so do not resurrect a
                     // stale failed-command message over the fresh button.
                     if (wasNull) commandError = ""
-                    if (noteActive != null && it.active != noteActive) {
+                    // Clear the command note on a state flip, or when the
+                    // agent withdraws a refusal reason (adapter plugged in).
+                    if (noteActive != null && (it.active != noteActive ||
+                            (previousReason?.isNotBlank() == true && it.reason.isBlank()))) {
                         note = ""
                         noteActive = null
                     }
@@ -90,10 +94,10 @@ internal fun WakeSection() {
     // Re-read while the section is on screen: the laptop can suspend (lid,
     // idle, another client) while this screen stays composed, and a status
     // fetched once on entry would keep offering "Sleep" for a machine that
-    // is already asleep. The relay forgets a heartbeat after 60s and this
-    // loop reads every 15s, so the button flips to "Wake up" 60-75s after
-    // the last heartbeat. Suspended ticks while busy: the command path
-    // already polls every 5s in waitForState.
+    // is already asleep. The relay flips active=false as soon as a sleep is
+    // delivered, with the 60s heartbeat window only as a fallback for an
+    // agent that disappears without a sleep command; this loop reads every
+    // 15s. Suspended ticks while busy: waitForState polls every 5s.
     LaunchedEffect(Unit) {
         while (true) {
             if (!busy) refresh()
@@ -101,15 +105,16 @@ internal fun WakeSection() {
         }
     }
 
-    // The relay calls the laptop active while a heartbeat arrived within 60s,
-    // and the agent beats once per ~20s poll cycle. A command therefore shows
-    // up on a minute scale, so read until the state flips rather than treating
-    // a 2-second-old answer as the result.
-    suspend fun waitForState(expected: Boolean): DeviceStatus? {
+    // Sleep delivery marks the laptop inactive within a second, so the button
+    // leaves "Working…" on the first 5s tick. A refused sleep (no wired WoL
+    // adapter) instead reports a reason while staying active, so stop there
+    // too rather than waiting out the 90s fallback for a lost agent. A wake
+    // never stops on a refusal reason — only on the laptop actually waking.
+    suspend fun waitForState(expected: Boolean, stopOnReason: Boolean = false): DeviceStatus? {
         repeat(18) {
             delay(5_000)
             val next = DeviceApi(context).status().getOrNull() ?: return@repeat
-            if (next.active == expected) return next
+            if (next.active == expected || (stopOnReason && next.reason.isNotBlank())) return next
         }
         return null
     }
@@ -137,7 +142,11 @@ internal fun WakeSection() {
                 MiuixText("Retry")
             }
         } else {
-            HintLine(if (current.active) "Device is active." else "Device is inactive.")
+            HintLine(
+                if (current.active && current.reason.isNotBlank()) current.reason
+                else if (current.active) "Device is active."
+                else "Device is inactive.",
+            )
             if (current.lastSeen.isNotBlank()) {
                 HintLine("Last seen: ${formatSyncTime(current.lastSeen)}")
             }
@@ -164,10 +173,16 @@ internal fun WakeSection() {
                             onFailure = { commandError = it.message ?: "Command failed" },
                         )
                         if (result.isSuccess) {
-                            val changed = waitForState(expected = !sleeping)
+                            val changed = waitForState(expected = !sleeping, stopOnReason = sleeping)
                             if (changed != null) {
                                 status = changed
-                                note = if (changed.active) "Device is awake." else "Device is asleep."
+                                // A refusal reason is already shown by the
+                                // status hint line; don't render it twice.
+                                note = when {
+                                    sleeping && changed.reason.isNotBlank() -> ""
+                                    changed.active -> "Device is awake."
+                                    else -> "Device is asleep."
+                                }
                                 noteActive = changed.active
                             } else {
                                 note = "No change yet. The laptop reports within about a " +

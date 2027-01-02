@@ -61,6 +61,19 @@ func TestDeviceStatusProxiesRelay(t *testing.T) {
 	}
 }
 
+func TestDeviceStatusPassesThroughReason(t *testing.T) {
+	t.Setenv("PASSWORD", "pw")
+	t.Setenv("WOL_TOKEN", testWolToken)
+	body := `{"active":true,"lastSeen":"2026-12-20T11:54:46Z","reason":"no wired adapter attached"}`
+	srv := fakeRelay(t, http.StatusOK, body, nil, nil)
+	t.Setenv("WOL_RELAY_URL", srv.URL)
+
+	w := deviceCall(t, deviceStatus, http.MethodGet, "/api/device", "pw")
+	if w.Code != http.StatusOK || w.Body.String() != body {
+		t.Fatalf("got %d %q, want reason passed through", w.Code, w.Body.String())
+	}
+}
+
 func TestDeviceWakeQueues(t *testing.T) {
 	t.Setenv("PASSWORD", "pw")
 	t.Setenv("WOL_TOKEN", testWolToken)

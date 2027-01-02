@@ -11,18 +11,31 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /** The laptop control-plane state the relay reports. `lastSeen` is an RFC3339
- * instant, blank when the agent has never checked in. */
+ * instant, blank when the agent has never checked in. `reason` is the agent's
+ * note explaining why a sleep was refused (#711), blank when there is none. */
 internal data class DeviceStatus(
     val active: Boolean,
     val lastSeen: String = "",
+    val reason: String = "",
 )
+
+/** Parses one `/api/device` status body. Lenient on missing keys so an older
+ * relay without `reason` still reads; pure so it unit-tests on the JVM. */
+internal fun parseDeviceStatus(body: String): DeviceStatus {
+    val o = JSONObject(body)
+    return DeviceStatus(
+        active = o.optBoolean("active", false),
+        lastSeen = o.optString("lastSeen", ""),
+        reason = o.optString("reason", ""),
+    )
+}
 
 /**
  * The "Wake up device" section's client. health-api owns the auth and forwards
  * to the wol-relay with the server-side token, so this app keeps its one
  * credential (the app password):
  *
- *   GET  /api/device       -> {"active":bool,"lastSeen":"…"}
+ *   GET  /api/device       -> {"active":bool,"lastSeen":"…","reason":"…"}
  *   POST /api/device/wake  -> 202 {"queued":"wake"}
  *   POST /api/device/sleep -> 202 {"queued":"sleep"}
  *
@@ -51,13 +64,7 @@ internal class DeviceApi(context: Context) {
     private fun password(): String = ServerEndpoint.password(prefs)
 
     suspend fun status(): Result<DeviceStatus> = withContext(Dispatchers.IO) {
-        request("GET", "/api/device").mapCatching { body ->
-            val o = JSONObject(body)
-            DeviceStatus(
-                active = o.optBoolean("active", false),
-                lastSeen = o.optString("lastSeen", ""),
-            )
-        }
+        request("GET", "/api/device").mapCatching(::parseDeviceStatus)
     }
 
     suspend fun wake(): Result<Unit> = withContext(Dispatchers.IO) {
