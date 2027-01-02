@@ -156,19 +156,47 @@ func doc(e Entry, id primitive.ObjectID, now time.Time) bson.M {
 	}
 }
 
-// canonical converts a stored document to the wire shape (id, not _id).
+func stringSlice(raw []any) []string {
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		if s, ok := item.(string); ok {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// canonical converts a stored document to the wire shape (id, not _id;
+// RFC3339 timestamps; repeat_days as []string) for both in-memory docs from
+// Create/Update and MongoDB-decoded docs from List/Get.
 func canonical(d bson.M) bson.M {
 	out := bson.M{}
 	for k, v := range d {
-		if k == "_id" {
+		switch k {
+		case "_id":
 			if oid, ok := v.(primitive.ObjectID); ok {
 				out["id"] = oid.Hex()
 			}
 			continue
-		}
-		if k == "createdAt" || k == "updatedAt" {
-			if t, ok := v.(time.Time); ok {
+		case "createdAt", "updatedAt":
+			switch t := v.(type) {
+			case time.Time:
 				out[k] = t.UTC().Format(time.RFC3339)
+				continue
+			case primitive.DateTime:
+				out[k] = t.Time().UTC().Format(time.RFC3339)
+				continue
+			}
+		case "repeat_days":
+			switch raw := v.(type) {
+			case []string:
+				out[k] = raw
+				continue
+			case []any:
+				out[k] = stringSlice(raw)
+				continue
+			case primitive.A:
+				out[k] = stringSlice([]any(raw))
 				continue
 			}
 		}
@@ -249,8 +277,12 @@ func (s *Store) Update(ctx context.Context, id string, e Entry) (bson.M, error) 
 		d["createdAt"] = v
 	}
 	d["updatedAt"] = time.Now().UTC()
-	if _, err := s.entries.ReplaceOne(ctx, bson.M{"_id": oid}, d); err != nil {
+	res, err := s.entries.ReplaceOne(ctx, bson.M{"_id": oid}, d)
+	if err != nil {
 		return nil, err
+	}
+	if res.MatchedCount == 0 {
+		return nil, &StoreError{Msg: "unknown timetable entry id '" + oid.Hex() + "'", NotFound: true}
 	}
 	return canonical(d), nil
 }

@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"agento/internal/mongo"
 )
@@ -158,5 +159,82 @@ func TestTimetableCRUD(t *testing.T) {
 	}
 	if w := call(http.MethodGet, "/api/timetable/"+id, "", true); w.Code != http.StatusNotFound {
 		t.Fatalf("get after delete: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestTimetableSelectedDaysAndTimestampShape(t *testing.T) {
+	uri := os.Getenv("MONGODB_URI")
+	if uri == "" {
+		t.Skip("MONGODB_URI not set")
+	}
+	const dbName = "timetable_api_test"
+	t.Setenv("MONGODB_URI", uri)
+	t.Setenv("MONGODB_DB", dbName)
+	t.Setenv("PASSWORD", "pw")
+	timetableStoreMu.Lock()
+	timetableCache = nil
+	timetableStoreMu.Unlock()
+	defer func() {
+		timetableStoreMu.Lock()
+		timetableCache = nil
+		timetableStoreMu.Unlock()
+	}()
+	c, err := mongo.ConnectURI(uri)
+	if err != nil {
+		t.Skipf("mongo unreachable: %v", err)
+	}
+	if err := c.Database(dbName).Drop(context.Background()); err != nil {
+		t.Fatalf("drop test db: %v", err)
+	}
+	mux := http.NewServeMux()
+	registerTimetable(mux)
+	call := func(method, target, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer pw")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+	check := func(label string, w *httptest.ResponseRecorder) string {
+		t.Helper()
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s: %d %s", label, w.Code, w.Body.String())
+		}
+		var out struct {
+			Entry map[string]any `json:"entry"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+			t.Fatalf("%s body: %v (%s)", label, err, w.Body.String())
+		}
+		e := out.Entry
+		if e["next_materialization"] == nil || e["next_materialization"] == "" {
+			t.Fatalf("%s missing next_materialization: %v", label, e)
+		}
+		for _, k := range []string{"createdAt", "updatedAt"} {
+			s, ok := e[k].(string)
+			if !ok || s == "" {
+				t.Fatalf("%s %s is not an RFC3339 string: %v", label, k, e[k])
+			}
+			if _, err := time.Parse(time.RFC3339, s); err != nil {
+				t.Fatalf("%s %s not RFC3339: %q %v", label, k, s, err)
+			}
+		}
+		id, _ := e["id"].(string)
+		return id
+	}
+
+	create := `{"name":"Nails","due_time":"10:00","repeat_days":["sat"],"start_date":"2026-12-19"}`
+	id := check("create", call(http.MethodPost, "/api/timetable", create))
+	check("get", call(http.MethodGet, "/api/timetable/"+id, ""))
+	edit := `{"name":"Nails","due_time":"11:00","repeat_days":["sat"],"start_date":"2026-12-19"}`
+	check("patch", call(http.MethodPatch, "/api/timetable/"+id, edit))
+	var listed struct {
+		Entries []map[string]any `json:"entries"`
+	}
+	if w := call(http.MethodGet, "/api/timetable", ""); w.Code != http.StatusOK ||
+		json.Unmarshal(w.Body.Bytes(), &listed) != nil || len(listed.Entries) != 1 ||
+		listed.Entries[0]["next_materialization"] == nil {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
 	}
 }

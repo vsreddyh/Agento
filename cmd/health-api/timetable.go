@@ -15,7 +15,6 @@ import (
 	"agento/internal/timetable"
 
 	"go.mongodb.org/mongo-driver/bson"
-	"go.mongodb.org/mongo-driver/bson/primitive"
 )
 
 // Timetable CRUD routes (#709). Entries own the repeat rule; task writes never
@@ -149,25 +148,18 @@ func withNext(d bson.M, today string) bson.M {
 	}
 	start, _ := d["start_date"].(string)
 	rule := timetable.Rule{}
-	if n, ok := d["repeat_every"].(int); ok {
+	switch n := d["repeat_every"].(type) {
+	case int:
 		rule.Every = n
-	} else if n, ok := d["repeat_every"].(int32); ok {
+	case int32:
+		rule.Every = int(n)
+	case int64:
 		rule.Every = int(n)
 	}
 	rule.Unit, _ = d["repeat_unit"].(string)
-	if raw, ok := d["repeat_days"].([]any); ok {
-		for _, item := range raw {
-			if s, ok := item.(string); ok {
-				rule.Days = append(rule.Days, s)
-			}
-		}
-	} else if raw, ok := d["repeat_days"].(primitive.A); ok {
-		for _, item := range raw {
-			if s, ok := item.(string); ok {
-				rule.Days = append(rule.Days, s)
-			}
-		}
-	}
+	// canonical() normalizes repeat_days to []string for both in-memory and
+	// MongoDB-decoded documents.
+	rule.Days, _ = d["repeat_days"].([]string)
 	if next, ok := rule.NextOnOrAfter(start, today); ok {
 		out["next_materialization"] = next
 	}
