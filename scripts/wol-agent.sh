@@ -102,6 +102,9 @@ while :; do
           beat "$refusal"
           continue
         fi
+        # A fresh suspend clears any earlier transient refusal so the first
+        # heartbeat after a successful resume cannot re-report an old failure.
+        refusal=""
         log "sleep requested; running: $SLEEP_CMD"
         # shellcheck disable=SC2086 # deliberate word-splitting of the command
         if ! $SLEEP_CMD; then

@@ -46,8 +46,12 @@ const (
 	// activeWindow is the fallback for an agent that disappears without a
 	// sleep command: a laptop heartbeat keeps it "active" this long. When a
 	// sleep is actually delivered to /agent/poll, the relay marks it asleep
-	// immediately instead of waiting out the window (#711).
+	// after sleepGrace instead of waiting out the window (#711).
 	activeWindow = 60 * time.Second
+	// sleepGrace gives the agent a moment to report a preflight refusal (no
+	// wired WoL adapter) after receiving sleep, so the app never sees a false
+	// "asleep" for a sleep that did not happen. Well inside the app's 5s poll.
+	sleepGrace = 3 * time.Second
 	// maxReasonBytes caps the agent's status note, which the app renders.
 	maxReasonBytes = 200
 )
@@ -58,14 +62,14 @@ const (
 type relay struct {
 	token string
 
-	mu        sync.Mutex
-	pendingAt time.Time // zero: no wake queued
-	lastWake  time.Time // zero: no wake accepted yet
-	sleepAt   time.Time // zero: no sleep queued
-	lastSleep time.Time // zero: no sleep accepted yet
-	lastSeen  time.Time // zero: the laptop agent has never checked in
-	asleep    bool      // set when sleep is handed to the agent, cleared by a heartbeat
-	reason    string    // agent-reported reason a sleep was refused (empty: none)
+	mu         sync.Mutex
+	pendingAt  time.Time // zero: no wake queued
+	lastWake   time.Time // zero: no wake accepted yet
+	sleepAt    time.Time // zero: no sleep queued
+	lastSleep  time.Time // zero: no sleep accepted yet
+	lastSeen   time.Time // zero: the laptop agent has never checked in
+	sleepingAt time.Time // set when sleep is handed to the agent, cleared by a heartbeat
+	reason     string    // agent-reported reason a sleep was refused (empty: none)
 
 	// now is time.Now in production and a stub in tests; the expiry and
 	// cooldown rules are time-based, so they need a clock they can move.
@@ -138,7 +142,7 @@ func (r *relay) heartbeat(reason string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lastSeen = r.now()
-	r.asleep = false
+	r.sleepingAt = time.Time{}
 	r.reason = cleanReason(reason)
 }
 
@@ -158,32 +162,29 @@ func cleanReason(raw string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// active reports whether the laptop is awake: a delivered sleep marks it
-// asleep at once, otherwise a heartbeat within activeWindow keeps it active.
-// It also returns the raw last-seen instant (zero when it never has).
-func (r *relay) active() (bool, time.Time) {
+// snapshot reads the whole status under one lock so /status never pairs a
+// stale active=false with a freshly reported reason (or vice versa). A sleep
+// delivered to the agent marks it asleep after sleepGrace; before that a
+// heartbeat with a refusal reason still wins. A heartbeat within activeWindow
+// otherwise keeps it active, and an expired window clears any old reason.
+func (r *relay) snapshot() (active bool, seen time.Time, reason string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	active := !r.asleep && !r.lastSeen.IsZero() && r.now().Sub(r.lastSeen) <= activeWindow
-	if !r.lastSeen.IsZero() && r.now().Sub(r.lastSeen) > activeWindow {
+	now := r.now()
+	asleep := !r.sleepingAt.IsZero() && now.Sub(r.sleepingAt) >= sleepGrace
+	active = !asleep && !r.lastSeen.IsZero() && now.Sub(r.lastSeen) <= activeWindow
+	if !r.lastSeen.IsZero() && now.Sub(r.lastSeen) > activeWindow {
 		// A refusal reason must never outlive the agent's heartbeat window:
 		// /status should not pair active=false with an old reason.
 		r.reason = ""
 	}
-	return active, r.lastSeen
-}
-
-// reason returns the agent's last reported refusal note (empty: none).
-func (r *relay) reasonText() string {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.reason
+	return active, r.lastSeen, r.reason
 }
 
 // claimSleep takes the queued sleep if there is a live one, mirroring claim,
-// and marks the laptop asleep as soon as the command is handed to the agent —
-// the kernel may suspend within a second, so the 60s heartbeat window must not
-// keep telling the app the laptop is still active (#711).
+// and stamps the asleep grace period as soon as the command is handed to the
+// agent — the kernel may suspend within a second, so the 60s heartbeat window
+// must not keep telling the app the laptop is still active (#711).
 func (r *relay) claimSleep() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -192,7 +193,7 @@ func (r *relay) claimSleep() bool {
 		return false
 	}
 	r.sleepAt = time.Time{}
-	r.asleep = true
+	r.sleepingAt = r.now()
 	r.reason = ""
 	return true
 }
@@ -387,12 +388,12 @@ func (r *relay) status(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	active, seen := r.active()
+	active, seen, reason := r.snapshot()
 	out := map[string]any{"active": active}
 	if !seen.IsZero() {
 		out["lastSeen"] = seen.UTC().Format(time.RFC3339)
 	}
-	if reason := r.reasonText(); reason != "" {
+	if reason != "" {
 		out["reason"] = reason
 	}
 	writeJSON(w, http.StatusOK, out)
