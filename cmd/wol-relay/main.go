@@ -26,6 +26,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -42,14 +43,18 @@ const (
 	pollInterval = 250 * time.Millisecond
 	// maxWait caps ?wait=SECONDS so a client cannot pin a handler open.
 	maxWait = 25 * time.Second
-	// activeWindow is how long a laptop heartbeat keeps it "active" for the
-	// app. The agent heartbeats once per poll cycle (<=20s), so this tolerates
-	// one missed beat before the UI flips from "Sleep" to "Wake".
+	// activeWindow is the fallback for an agent that disappears without a
+	// sleep command: a laptop heartbeat keeps it "active" this long. When a
+	// sleep is actually delivered to /agent/poll, the relay marks it asleep
+	// immediately instead of waiting out the window (#711).
 	activeWindow = 60 * time.Second
+	// maxReasonBytes caps the agent's status note, which the app renders.
+	maxReasonBytes = 200
 )
 
-// relay is the whole state: one token, one pending flag, one cooldown stamp.
-// Every field is small enough that a mutex beats anything cleverer.
+// relay is the whole state: one token, one pending flag, one cooldown stamp,
+// and the laptop's reported status. Every field is small enough that a mutex
+// beats anything cleverer.
 type relay struct {
 	token string
 
@@ -59,6 +64,8 @@ type relay struct {
 	sleepAt   time.Time // zero: no sleep queued
 	lastSleep time.Time // zero: no sleep accepted yet
 	lastSeen  time.Time // zero: the laptop agent has never checked in
+	asleep    bool      // set when sleep is handed to the agent, cleared by a heartbeat
+	reason    string    // agent-reported reason a sleep was refused (empty: none)
 
 	// now is time.Now in production and a stub in tests; the expiry and
 	// cooldown rules are time-based, so they need a clock they can move.
@@ -122,23 +129,55 @@ func (r *relay) queue() bool {
 	return true
 }
 
-// heartbeat records that the laptop agent is awake and reachable. It is the
-// only source of the "active" state the app's Sleep/Wake button keys off.
-func (r *relay) heartbeat() {
+// heartbeat records that the laptop agent is awake and reachable, along with
+// an optional reason why a sleep was refused. It clears the asleep marker, so
+// a suspend refused by a sleep inhibitor self-heals on the next beat (#711).
+// It is the only source of the "active" state the app's Sleep/Wake button keys
+// off.
+func (r *relay) heartbeat(reason string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.lastSeen = r.now()
+	r.asleep = false
+	r.reason = cleanReason(reason)
 }
 
-// active reports whether the laptop checked in within activeWindow, plus the
-// raw last-seen instant (zero when it never has).
+// cleanReason bounds and sanitizes the agent's status note before it reaches
+// the app, where it is rendered as a hint line.
+func cleanReason(raw string) string {
+	var b strings.Builder
+	for _, c := range strings.TrimSpace(raw) {
+		if c < 0x20 || c == 0x7F {
+			continue
+		}
+		if b.Len() >= maxReasonBytes {
+			break
+		}
+		b.WriteRune(c)
+	}
+	return strings.TrimSpace(b.String())
+}
+
+// active reports whether the laptop is awake: a delivered sleep marks it
+// asleep at once, otherwise a heartbeat within activeWindow keeps it active.
+// It also returns the raw last-seen instant (zero when it never has).
 func (r *relay) active() (bool, time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return !r.lastSeen.IsZero() && r.now().Sub(r.lastSeen) <= activeWindow, r.lastSeen
+	return !r.asleep && !r.lastSeen.IsZero() && r.now().Sub(r.lastSeen) <= activeWindow, r.lastSeen
 }
 
-// claimSleep takes the queued sleep if there is a live one, mirroring claim.
+// reason returns the agent's last reported refusal note (empty: none).
+func (r *relay) reasonText() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reason
+}
+
+// claimSleep takes the queued sleep if there is a live one, mirroring claim,
+// and marks the laptop asleep as soon as the command is handed to the agent —
+// the kernel may suspend within a second, so the 60s heartbeat window must not
+// keep telling the app the laptop is still active (#711).
 func (r *relay) claimSleep() bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -147,6 +186,8 @@ func (r *relay) claimSleep() bool {
 		return false
 	}
 	r.sleepAt = time.Time{}
+	r.asleep = true
+	r.reason = ""
 	return true
 }
 
@@ -317,11 +358,19 @@ func (r *relay) heartbeatHandler(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
 		return
 	}
-	r.heartbeat()
+	// The agent reports a refusal reason in the POST body (or ?reason= for a
+	// manual probe); an absent/empty reason clears the previous one.
+	_ = req.ParseForm()
+	reason := req.PostFormValue("reason")
+	if reason == "" {
+		reason = req.URL.Query().Get("reason")
+	}
+	r.heartbeat(reason)
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
-// status is what the app reads to choose between "Wake up" and "Sleep".
+// status is what the app reads to choose between "Wake up", "Sleep", and a
+// refused-sleep reason.
 func (r *relay) status(w http.ResponseWriter, req *http.Request) {
 	if req.Method != http.MethodGet && req.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
@@ -336,6 +385,9 @@ func (r *relay) status(w http.ResponseWriter, req *http.Request) {
 	out := map[string]any{"active": active}
 	if !seen.IsZero() {
 		out["lastSeen"] = seen.UTC().Format(time.RFC3339)
+	}
+	if reason := r.reasonText(); reason != "" {
+		out["reason"] = reason
 	}
 	writeJSON(w, http.StatusOK, out)
 }

@@ -6,8 +6,9 @@ package main
 // never learns the relay token.
 //
 // The relay owns the queues and the laptop heartbeat. This file is only auth
-// and translation: GET /status passes through, POST /wake and /sleep queue a
-// command, and a relay that is down or unconfigured is a 502/503, never a
+// and translation: GET /status passes through verbatim (including the optional
+// agent-reported reason a sleep was refused, #711), POST /wake and /sleep queue
+// a command, and a relay that is down or unconfigured is a 502/503, never a
 // misleading 200.
 
 import (

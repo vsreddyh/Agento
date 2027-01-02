@@ -19,18 +19,66 @@ set -euo pipefail
 SLEEP_CMD=${WOL_SLEEP_CMD:-systemctl suspend}
 URL=${WOL_RELAY_URL%/}
 WAIT=${WOL_POLL_WAIT:-20}
+NO_NIC="no wired adapter attached (Wake-on-LAN not armed)"
 
 log() { printf '[wol-agent] %s\n' "$*" >&2; }
+
+# One beat per cycle keeps "active" fresh without a second loop. A reason tells
+# the relay why a sleep was refused so the app shows that instead of "asleep";
+# an empty reason clears it. A failed beat is not fatal: the link may be coming
+# back after resume.
+beat() {
+  local reason=${1:-}
+  if [[ -n "$reason" ]]; then
+    curl -fsS -m 5 -X POST -H "X-Wol-Token: $WOL_TOKEN" \
+      --data-urlencode "reason=$reason" "$URL/heartbeat" >/dev/null 2>&1 || true
+  else
+    curl -fsS -m 5 -X POST -H "X-Wol-Token: $WOL_TOKEN" \
+      "$URL/heartbeat" >/dev/null 2>&1 || true
+  fi
+}
+
+# A magic packet needs an armed wired NIC. Prefer ethtool's "Wake-on: g" on a
+# wired interface, and also accept an enabled USB device/interface wakeup (the
+# RTL8153 dongle armed by wol-enable.service / 81-wol.rules). Without either,
+# suspending would strand the laptop un-wakeable (#711).
+wol_nic_ready() {
+  local path iface wakeon real parent
+  for path in /sys/class/net/*; do
+    iface=${path##*/}
+    [[ "$iface" == "lo" || -d "$path/wireless" ]] && continue
+    [[ "$(cat "$path/type" 2>/dev/null || true)" == "1" ]] || continue
+    if command -v ethtool >/dev/null 2>&1; then
+      wakeon=$(ethtool "$iface" 2>/dev/null | sed -n 's/^[[:space:]]*Wake-on:[[:space:]]*//p' || true)
+      [[ "$wakeon" == *g* ]] && return 0
+    fi
+    real=$(readlink -f "$path" 2>/dev/null || true)
+    parent=""
+    if [[ -n "$real" ]]; then
+      parent=$(dirname "$(dirname "$real")")
+    fi
+    if [[ "$(cat "$path/device/power/wakeup" 2>/dev/null || true)" == "enabled" ]] ||
+       [[ -n "$parent" && "$(cat "$parent/power/wakeup" 2>/dev/null || true)" == "enabled" ]]; then
+      return 0
+    fi
+  done
+  return 1
+}
 
 # A relay that is down, or a deploy that has not landed yet, answers 404/502.
 # Back off instead of turning that into a request-per-second loop.
 backoff=1
+refusal=""
 log "polling $URL"
 while :; do
-  # One beat per cycle keeps "active" fresh without a second loop. A failed
-  # beat is not fatal: the link may be coming back after resume.
-  curl -fsS -m 5 -X POST -H "X-Wol-Token: $WOL_TOKEN" \
-    "$URL/heartbeat" >/dev/null 2>&1 || true
+  # A no-NIC refusal stays visible until a wired adapter is plugged in; other
+  # refusals (a failed suspend) are transient and clear on the next cycle.
+  if [[ -n "$refusal" ]]; then
+    if [[ "$refusal" != "$NO_NIC" ]] || wol_nic_ready; then
+      refusal=""
+    fi
+  fi
+  beat "$refusal"
 
   reply=$(curl -sS -m "$((WAIT + 10))" -H "X-Wol-Token: $WOL_TOKEN" \
     -w '\n%{http_code}' "$URL/agent/poll?wait=$WAIT" 2>/dev/null || true)
@@ -41,9 +89,19 @@ while :; do
     200)
       backoff=1
       if [[ "$body" == *'"action":"sleep"'* ]]; then
+        if ! wol_nic_ready; then
+          log "sleep refused: $NO_NIC"
+          refusal=$NO_NIC
+          beat "$refusal"
+          continue
+        fi
         log "sleep requested; running: $SLEEP_CMD"
         # shellcheck disable=SC2086 # deliberate word-splitting of the command
-        $SLEEP_CMD || log "sleep command failed"
+        if ! $SLEEP_CMD; then
+          log "sleep command failed"
+          refusal="sleep failed or refused by the host"
+          beat "$refusal"
+        fi
       fi
       ;;
     204)
