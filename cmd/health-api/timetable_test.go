@@ -65,6 +65,7 @@ func TestTimetableCRUD(t *testing.T) {
 		`{"name":"x","due_time":"10:00","repeat_days":"sat","start_date":"2026-12-19"}`,
 		`{"name":"x","due_time":"10:00","repeat_days":["sat"],"start_date":"2026-12-20"}`,
 		`{"name":"x","due_time":"10:00","repeat_rule":"3rd Friday","start_date":"2026-12-19"}`,
+		`{"name":"x","due_time":"10:00","repeat_every":1,"repeat_unit":"weeks","repeat_rule":"3rd Friday","start_date":"2026-12-19"}`,
 	} {
 		if w := call(http.MethodPost, "/api/timetable", body, true); w.Code != http.StatusUnprocessableEntity {
 			t.Errorf("bad create %s: got %d %s", body, w.Code, w.Body.String())
@@ -125,10 +126,19 @@ func TestTimetableCRUD(t *testing.T) {
 		!strings.Contains(w.Body.String(), `"next_offset":null`) {
 		t.Fatalf("page 2: %d %s", w.Code, w.Body.String())
 	}
-	for _, target := range []string{"/api/timetable?limit=501", "/api/timetable?offset=-1"} {
-		if w := call(http.MethodGet, target, "", true); w.Code != http.StatusUnprocessableEntity {
-			t.Errorf("bad paging %s: got %d %s", target, w.Code, w.Body.String())
-		}
+	if w := call(http.MethodGet, "/api/timetable?offset=-1", "", true); w.Code != http.StatusUnprocessableEntity {
+		t.Errorf("negative offset: got %d %s", w.Code, w.Body.String())
+	}
+	// limit clamps to 500; a huge offset must not overflow end or emit a
+	// negative next_offset.
+	w = call(http.MethodGet, "/api/timetable?limit=501", "", true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"total":3`) {
+		t.Fatalf("clamped limit: %d %s", w.Code, w.Body.String())
+	}
+	w = call(http.MethodGet, "/api/timetable?offset=9223372036854775807&limit=100", "", true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"count":0`) ||
+		!strings.Contains(w.Body.String(), `"truncated":false`) || !strings.Contains(w.Body.String(), `"next_offset":null`) {
+		t.Fatalf("huge offset: %d %s", w.Code, w.Body.String())
 	}
 	// PATCH is a full replacement: edit time and repeat rule, keep schedule.
 	edit := `{"name":"Nails","due_time":"11:00","estimated_minutes":15,` +

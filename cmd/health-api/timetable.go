@@ -11,6 +11,7 @@ import (
 	syncpkg "sync"
 	"time"
 
+	"agento/internal/mongostore"
 	"agento/internal/timetable"
 
 	"go.mongodb.org/mongo-driver/bson"
@@ -59,6 +60,20 @@ func writeTimetableErr(w http.ResponseWriter, err error) {
 // rather than silently ignoring them. Absent fields keep their zero values.
 func entryFromBody(fields map[string]any) (timetable.Entry, error) {
 	var e timetable.Entry
+	// Unknown keys are refused, not ignored: a request carrying a valid
+	// structured rule plus a custom `repeat_rule` (or a typo) must not
+	// silently save a different schedule than the caller believes.
+	allowed := map[string]bool{
+		"name": true, "description": true, "speak_name": true, "due_time": true,
+		"estimated_minutes": true, "parallelable": true,
+		"repeat_every": true, "repeat_unit": true, "repeat_days": true,
+		"start_date": true,
+	}
+	for k := range fields {
+		if !allowed[k] {
+			return e, &timetable.StoreError{Msg: "unknown field '" + k + "'"}
+		}
+	}
 	str := func(key string) error {
 		v, ok := fields[key]
 		if !ok || v == nil {
@@ -178,13 +193,13 @@ func timetableRoot(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
 		limit := parseLimitParam(r.URL.Query())
-		if limit == 0 {
-			limit = 100
-		}
-		if limit < 0 || limit > 500 {
-			writeJSON(w, http.StatusUnprocessableEntity, bson.M{"detail": "limit must be 1..500"})
+		if limit < 0 {
+			writeJSON(w, http.StatusUnprocessableEntity, bson.M{"detail": "limit must be >= 0"})
 			return
 		}
+		// Same clamp policy as the other list endpoints (mongostore.ClampLimit):
+		// default 100, ceiling 500, never an error for asking for more.
+		limit = mongostore.ClampLimit(limit, 100, 500)
 		offset := 0
 		if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
 			n, err := strconv.Atoi(raw)
@@ -220,12 +235,13 @@ func timetableRoot(w http.ResponseWriter, r *http.Request) {
 			return ai < aj
 		})
 		total := len(out)
-		end := offset + limit
-		if end > total {
-			end = total
-		}
 		page := []bson.M{}
-		if offset < end {
+		end := total
+		if offset < total {
+			end = offset + limit
+			if end > total {
+				end = total
+			}
 			page = out[offset:end]
 		}
 		res := bson.M{
