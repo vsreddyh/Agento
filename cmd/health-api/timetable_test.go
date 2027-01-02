@@ -103,6 +103,33 @@ func TestTimetableCRUD(t *testing.T) {
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"count":1`) || !strings.Contains(w.Body.String(), `"next_materialization"`) {
 		t.Fatalf("list: %d %s", w.Code, w.Body.String())
 	}
+	// Pagination: total is the real collection count, and every entry is
+	// reachable via next_offset in next-materialization order.
+	for _, body := range []string{
+		`{"name":"Earlier","due_time":"07:00","repeat_every":1,"repeat_unit":"days","start_date":"2026-12-19"}`,
+		`{"name":"Later","due_time":"11:00","repeat_every":1,"repeat_unit":"days","start_date":"2026-12-26"}`,
+	} {
+		if w := call(http.MethodPost, "/api/timetable", body, true); w.Code != http.StatusOK {
+			t.Fatalf("create paging entry: %d %s", w.Code, w.Body.String())
+		}
+	}
+	w = call(http.MethodGet, "/api/timetable?limit=2", "", true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"count":2`) ||
+		!strings.Contains(w.Body.String(), `"total":3`) || !strings.Contains(w.Body.String(), `"truncated":true`) ||
+		!strings.Contains(w.Body.String(), `"next_offset":2`) {
+		t.Fatalf("page 1: %d %s", w.Code, w.Body.String())
+	}
+	w = call(http.MethodGet, "/api/timetable?limit=2&offset=2", "", true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"count":1`) ||
+		!strings.Contains(w.Body.String(), `"total":3`) || !strings.Contains(w.Body.String(), `"truncated":false`) ||
+		!strings.Contains(w.Body.String(), `"next_offset":null`) {
+		t.Fatalf("page 2: %d %s", w.Code, w.Body.String())
+	}
+	for _, target := range []string{"/api/timetable?limit=501", "/api/timetable?offset=-1"} {
+		if w := call(http.MethodGet, target, "", true); w.Code != http.StatusUnprocessableEntity {
+			t.Errorf("bad paging %s: got %d %s", target, w.Code, w.Body.String())
+		}
+	}
 	// PATCH is a full replacement: edit time and repeat rule, keep schedule.
 	edit := `{"name":"Nails","due_time":"11:00","estimated_minutes":15,` +
 		`"repeat_every":1,"repeat_unit":"weeks","start_date":"2026-12-19"}`

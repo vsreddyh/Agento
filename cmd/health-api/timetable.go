@@ -6,6 +6,7 @@ import (
 	"log"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	syncpkg "sync"
 	"time"
@@ -176,6 +177,23 @@ func timetableRoot(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	switch r.Method {
 	case http.MethodGet:
+		limit := parseLimitParam(r.URL.Query())
+		if limit == 0 {
+			limit = 100
+		}
+		if limit < 0 || limit > 500 {
+			writeJSON(w, http.StatusUnprocessableEntity, bson.M{"detail": "limit must be 1..500"})
+			return
+		}
+		offset := 0
+		if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
+			n, err := strconv.Atoi(raw)
+			if err != nil || n < 0 {
+				writeJSON(w, http.StatusUnprocessableEntity, bson.M{"detail": "offset must be >= 0"})
+				return
+			}
+			offset = n
+		}
 		rows, err := store.List(ctx)
 		if err != nil {
 			writeTimetableErr(w, err)
@@ -201,10 +219,24 @@ func timetableRoot(w http.ResponseWriter, r *http.Request) {
 			aj, _ := out[j]["name"].(string)
 			return ai < aj
 		})
-		truncated := len(out) >= 500
-		writeJSON(w, http.StatusOK, bson.M{
-			"ok": true, "entries": out, "count": len(out), "total": len(out), "truncated": truncated,
-		})
+		total := len(out)
+		end := offset + limit
+		if end > total {
+			end = total
+		}
+		page := []bson.M{}
+		if offset < end {
+			page = out[offset:end]
+		}
+		res := bson.M{
+			"ok": true, "entries": page, "count": len(page), "total": total, "truncated": end < total,
+		}
+		if end < total {
+			res["next_offset"] = end
+		} else {
+			res["next_offset"] = nil
+		}
+		writeJSON(w, http.StatusOK, res)
 	case http.MethodPost:
 		fields, ok := decodeTaskBody(w, r)
 		if !ok {

@@ -18,9 +18,8 @@ import (
 )
 
 const (
-	entriesColl         = "timetable_entries"
+	entriesColl          = "timetable_entries"
 	materializationsColl = "timetable_materializations"
-	listCap             = 500
 )
 
 var timeRE = regexp.MustCompile(`^([01]\d|2[0-3]):[0-5]\d$`)
@@ -181,8 +180,11 @@ func canonical(d bson.M) bson.M {
 	return out
 }
 
+// List returns every entry. The handler computes next_materialization per
+// entry and sorts/pages globally, so the store must not cap the set before
+// the sort (capping here would hide the newest entries and falsify total).
 func (s *Store) List(ctx context.Context) ([]bson.M, error) {
-	cur, err := s.entries.Find(ctx, bson.M{}, options.Find().SetLimit(listCap).SetSort(bson.D{{Key: "start_date", Value: 1}}))
+	cur, err := s.entries.Find(ctx, bson.M{}, options.Find().SetSort(bson.D{{Key: "start_date", Value: 1}}))
 	if err != nil {
 		return nil, err
 	}
