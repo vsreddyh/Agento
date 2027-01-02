@@ -51,7 +51,7 @@ beat() {
 # RTL8153 dongle armed by wol-enable.service / 81-wol.rules). Without either,
 # suspending would strand the laptop un-wakeable (#711).
 wol_nic_ready() {
-  local path iface wakeon real parent
+  local path iface wakeon real iface_dir usb_dev
   for path in /sys/class/net/*; do
     iface=${path##*/}
     [[ "$iface" == "lo" || -d "$path/wireless" ]] && continue
@@ -60,14 +60,22 @@ wol_nic_ready() {
       wakeon=$(ethtool "$iface" 2>/dev/null | sed -n 's/^[[:space:]]*Wake-on:[[:space:]]*//p' || true)
       [[ "$wakeon" == *g* ]] && return 0
     fi
+    # USB dongles (RTL8153): the netdev sits at
+    # /sys/devices/.../usb1/1-2/1-2:1.0/net/<iface>, so dirname x2 is the USB
+    # interface and dirname x3 is the USB device where 81-wol.rules arms
+    # power/wakeup. Check both (and the netdev's device symlink), gated on a
+    # real USB device so a hub or PCI parent cannot satisfy the fallback.
     real=$(readlink -f "$path" 2>/dev/null || true)
-    parent=""
     if [[ -n "$real" ]]; then
-      parent=$(dirname "$(dirname "$real")")
-    fi
-    if [[ "$(cat "$path/device/power/wakeup" 2>/dev/null || true)" == "enabled" ]] ||
-       [[ -n "$parent" && "$(cat "$parent/power/wakeup" 2>/dev/null || true)" == "enabled" ]]; then
-      return 0
+      iface_dir=$(dirname "$(dirname "$real")")
+      usb_dev=$(dirname "$iface_dir")
+      if [[ -f "$usb_dev/idVendor" ]]; then
+        if [[ "$(cat "$path/device/power/wakeup" 2>/dev/null || true)" == "enabled" ]] ||
+           [[ "$(cat "$iface_dir/power/wakeup" 2>/dev/null || true)" == "enabled" ]] ||
+           [[ "$(cat "$usb_dev/power/wakeup" 2>/dev/null || true)" == "enabled" ]]; then
+          return 0
+        fi
+      fi
     fi
   done
   return 1
