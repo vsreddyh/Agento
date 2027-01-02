@@ -184,6 +184,7 @@ func newServer() *http.Server {
 	registerHealth(mux)
 	registerFiles(mux)
 	registerTasks(mux)
+	registerTimetable(mux)
 	registerProjects(mux)
 	// #584 TEMP-REMOVE (∃-Mail): registerReports(mux)
 	registerMoney(mux)

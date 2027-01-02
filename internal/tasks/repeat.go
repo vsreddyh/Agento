@@ -338,6 +338,12 @@ func nextSelectedDay(d time.Time, days []string) (time.Time, bool) {
 	return d, false
 }
 
+// AdvanceDate is the exported form of advanceDate for other domains (such as
+// timetable materialization) that need the same clamped calendar arithmetic.
+func AdvanceDate(d time.Time, count int, unit string) time.Time {
+	return advanceDate(d, count, unit)
+}
+
 // advanceDate adds count units, clamping the day to the target month's
 // length. Go's AddDate normalizes overflow (31 Jan + 1 month = 3 Mar),
 // which is never what a repeating task means.

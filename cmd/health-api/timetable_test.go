@@ -1,0 +1,125 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+
+	"agento/internal/mongo"
+)
+
+func TestTimetableCRUD(t *testing.T) {
+	uri := os.Getenv("MONGODB_URI")
+	if uri == "" {
+		t.Skip("MONGODB_URI not set")
+	}
+	const dbName = "timetable_api_test"
+	t.Setenv("MONGODB_URI", uri)
+	t.Setenv("MONGODB_DB", dbName)
+	t.Setenv("PASSWORD", "pw")
+	timetableStoreMu.Lock()
+	timetableCache = nil
+	timetableStoreMu.Unlock()
+	defer func() {
+		timetableStoreMu.Lock()
+		timetableCache = nil
+		timetableStoreMu.Unlock()
+	}()
+	c, err := mongo.ConnectURI(uri)
+	if err != nil {
+		t.Skipf("mongo unreachable: %v", err)
+	}
+	if err := c.Database(dbName).Drop(context.Background()); err != nil {
+		t.Fatalf("drop test db: %v", err)
+	}
+	mux := http.NewServeMux()
+	registerTimetable(mux)
+	call := func(method, target, body string, withAuth bool) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		if withAuth {
+			req.Header.Set("Authorization", "Bearer pw")
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+
+	createBody := `{"name":"Nails","description":"Trim your nails","speak_name":"trim your nails",` +
+		`"due_time":"10:00","estimated_minutes":15,"repeat_every":1,"repeat_unit":"weeks","start_date":"2026-12-19"}`
+	// Auth and method gates.
+	if w := call(http.MethodPost, "/api/timetable", createBody, false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("no-auth: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(http.MethodDelete, "/api/timetable", createBody, true); w.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("DELETE collection: %d %s", w.Code, w.Body.String())
+	}
+	// Bad bodies are 422, not silent zero values.
+	for _, body := range []string{
+		`{}`,
+		`{"name":"x","due_time":"10:00","repeat_every":1,"repeat_unit":"days","start_date":"2026-12-19","estimated_minutes":2.5}`,
+		`{"name":"x","due_time":"10:00","repeat_days":"sat","start_date":"2026-12-19"}`,
+		`{"name":"x","due_time":"10:00","repeat_days":["sat"],"start_date":"2026-12-20"}`,
+		`{"name":"x","due_time":"10:00","repeat_rule":"3rd Friday","start_date":"2026-12-19"}`,
+	} {
+		if w := call(http.MethodPost, "/api/timetable", body, true); w.Code != http.StatusUnprocessableEntity {
+			t.Errorf("bad create %s: got %d %s", body, w.Code, w.Body.String())
+		}
+	}
+
+	w := call(http.MethodPost, "/api/timetable", createBody, true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	var out struct {
+		Entry map[string]any `json:"entry"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("create body: %v (%s)", err, w.Body.String())
+	}
+	id, _ := out.Entry["id"].(string)
+	if id == "" || out.Entry["name"] != "Nails" || out.Entry["next_materialization"] == nil {
+		t.Fatalf("create entry: %v", out.Entry)
+	}
+	// Saving an entry must not create today's task.
+	var taskCount int64
+	taskCount, err = c.Database(dbName).Collection("tasks").CountDocuments(context.Background(), map[string]any{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if taskCount != 0 {
+		t.Fatalf("create materialized %d tasks immediately", taskCount)
+	}
+
+	w = call(http.MethodGet, "/api/timetable/"+id, "", true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"Nails"`) {
+		t.Fatalf("get: %d %s", w.Code, w.Body.String())
+	}
+	w = call(http.MethodGet, "/api/timetable", "", true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"count":1`) || !strings.Contains(w.Body.String(), `"next_materialization"`) {
+		t.Fatalf("list: %d %s", w.Code, w.Body.String())
+	}
+	// PATCH is a full replacement: edit time and repeat rule, keep schedule.
+	edit := `{"name":"Nails","due_time":"11:00","estimated_minutes":15,` +
+		`"repeat_every":1,"repeat_unit":"weeks","start_date":"2026-12-19"}`
+	w = call(http.MethodPatch, "/api/timetable/"+id, edit, true)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"due_time":"11:00"`) {
+		t.Fatalf("patch: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(http.MethodPost, "/api/timetable/"+id+"/complete", "", true); w.Code != http.StatusBadRequest {
+		t.Fatalf("unknown item path: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(http.MethodGet, "/api/timetable/000000000000000000000000", "", true); w.Code != http.StatusNotFound {
+		t.Fatalf("missing id: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(http.MethodDelete, "/api/timetable/"+id, "", true); w.Code != http.StatusOK {
+		t.Fatalf("delete: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(http.MethodGet, "/api/timetable/"+id, "", true); w.Code != http.StatusNotFound {
+		t.Fatalf("get after delete: %d %s", w.Code, w.Body.String())
+	}
+}
