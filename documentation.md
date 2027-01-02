@@ -56,7 +56,7 @@ Every public arrow goes through the proxy (`:8080`, `APP_PORT`); the published `
 
 ### Laptop agent (wake target)
 
-The wake target runs [`scripts/wol-agent.sh`](scripts/wol-agent.sh): it heartbeats every poll cycle and long-polls `/wol/agent/poll`, running `systemctl suspend` when a sleep is queued. Before suspending it preflights a wired NIC armed for Wake-on-LAN (`ethtool` `Wake-on: g` or an enabled USB device/interface `power/wakeup`); without one it does **not** suspend and reports `no wired adapter attached (Wake-on-LAN not armed)` through `/heartbeat?reason=` (as a POST form field), which `/status` and the app show instead of "asleep". A failed suspend likewise reports its reason and self-heals on the next beat. Install it on the laptop:
+The wake target runs [`scripts/wol-agent.sh`](scripts/wol-agent.sh): it heartbeats every poll cycle and long-polls `/wol/agent/poll`, running `systemctl suspend` when a sleep is queued. Before suspending it preflights a wired NIC armed for Wake-on-LAN (`ethtool` `Wake-on: g` or an enabled USB device/interface `power/wakeup`); without one it does **not** suspend and reports `no wired adapter attached (Wake-on-LAN not armed)` as a `reason` form field on `POST /heartbeat`, which `/status` and the app show instead of "asleep" (the relay also accepts `?reason=` for a manual probe). A failed suspend likewise reports its reason and clears it after one idle poll cycle (default 20s), restoring `active=true`. Install it on the laptop:
 
 ```bash
 sudo install -m 0755 scripts/wol-agent.sh /usr/local/bin/wol-agent.sh

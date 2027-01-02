@@ -176,8 +176,10 @@ internal fun WakeSection() {
                             val changed = waitForState(expected = !sleeping, stopOnReason = sleeping)
                             if (changed != null) {
                                 status = changed
+                                // A refusal reason is already shown by the
+                                // status hint line; don't render it twice.
                                 note = when {
-                                    sleeping && changed.reason.isNotBlank() -> changed.reason
+                                    sleeping && changed.reason.isNotBlank() -> ""
                                     changed.active -> "Device is awake."
                                     else -> "Device is asleep."
                                 }
