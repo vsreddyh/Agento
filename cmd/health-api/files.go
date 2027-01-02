@@ -268,6 +268,94 @@ func createFolder(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, bson.M{"name": name, "path": filepath.ToSlash(rel)})
 }
 
+// moveFile handles POST /api/files/move?path=<dir/name>&to=<dest dir>[&name=<new
+// name>] (#684): one regular file moves inside the exports tree; an optional
+// name renames it in place or on the way (the same verb covers both). Both
+// ends go through resolveExport, the joined destination is re-checked like
+// uploadFile, and an existing destination is never replaced — 409 file_exists.
+// EXDEV answers a named 500 instead of copying across filesystems.
+func moveFile(w http.ResponseWriter, r *http.Request) {
+	if code, detail := authorize(r); code != 0 {
+		writeJSON(w, code, bson.M{"detail": detail})
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, bson.M{"detail": "POST only"})
+		return
+	}
+	q := r.URL.Query()
+	srcRel := strings.TrimSpace(q.Get("path"))
+	if srcRel == "" {
+		writeJSON(w, http.StatusBadRequest, bson.M{"detail": "invalid path"})
+		return
+	}
+	src, err := resolveExport(srcRel)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, bson.M{"detail": "invalid path"})
+		return
+	}
+	dstDir, err := resolveExport(q.Get("to"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, bson.M{"detail": "invalid path"})
+		return
+	}
+	info, err := os.Lstat(src)
+	if err != nil {
+		writeJSON(w, http.StatusNotFound, bson.M{"detail": "not found"})
+		return
+	}
+	if !info.Mode().IsRegular() {
+		writeJSON(w, http.StatusBadRequest, bson.M{"detail": "not a file"})
+		return
+	}
+	if di, err := os.Stat(dstDir); err != nil || !di.IsDir() {
+		writeJSON(w, http.StatusNotFound, bson.M{"detail": "folder not found"})
+		return
+	}
+	name := info.Name()
+	if q.Has("name") {
+		name, err = cleanFileName(q.Get("name"))
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, bson.M{"detail": err.Error()})
+			return
+		}
+	}
+	// Belt-and-braces confinement on the joined destination.
+	if _, err := resolveExport(joinRel(q.Get("to"), name)); err != nil {
+		writeJSON(w, http.StatusBadRequest, bson.M{"detail": "invalid path"})
+		return
+	}
+	dst := filepath.Join(dstDir, name)
+	if src == dst {
+		writeJSON(w, http.StatusBadRequest, bson.M{"detail": "same_file: the file is already at that path"})
+		return
+	}
+	// Never replace an existing file or folder, before and after the rename
+	// (the same racing-safe shape as uploadFile).
+	if _, err := os.Lstat(dst); err == nil {
+		writeJSON(w, http.StatusConflict, bson.M{"detail": "file_exists: rename on device and retry — the server never replaces an existing file"})
+		return
+	}
+	if err := os.Rename(src, dst); err != nil {
+		if _, statErr := os.Lstat(dst); statErr == nil {
+			writeJSON(w, http.StatusConflict, bson.M{"detail": "file_exists: rename on device and retry — the server never replaces an existing file"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, bson.M{"detail": "cannot move file"})
+		return
+	}
+	fromRel, _ := filepath.Rel(exportsRoot(), src)
+	toRel, _ := filepath.Rel(exportsRoot(), dst)
+	toDirRel, _ := filepath.Rel(exportsRoot(), dstDir)
+	writeJSON(w, http.StatusOK, bson.M{
+		"name": name,
+		"from": filepath.ToSlash(fromRel),
+		"to":   filepath.ToSlash(toDirRel),
+		"path": filepath.ToSlash(toRel),
+	})
+}
+
 // registerFiles wires this domain's routes. One function per file so main stays a
 // list of domains, not a list of paths (#171).
 //
@@ -293,6 +381,7 @@ func registerFiles(mux *http.ServeMux) {
 	mux.HandleFunc("/api/files/upload", uploadFile)
 	mux.HandleFunc("/api/files/delete", deleteFile)
 	mux.HandleFunc("/api/files/folder", createFolder)
+	mux.HandleFunc("/api/files/move", moveFile)
 }
 
 // cleanFileName validates a user-supplied file name: a bare base name, no

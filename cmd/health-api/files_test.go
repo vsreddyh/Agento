@@ -567,3 +567,170 @@ func TestCreateFolder(t *testing.T) {
 		t.Fatal("escape created outside the exports root")
 	}
 }
+
+// moveFile wires through registerFiles (#684 plus its rename comment): one
+// regular file moves and may be renamed in the same call; both ends stay
+// confined to the exports root and no existing entry is ever replaced.
+func TestMoveFile(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("EXPORTS_DIR", root)
+	t.Setenv("PASSWORD", "test-secret-12345678")
+	auth := "Bearer test-secret-12345678"
+	if err := os.MkdirAll(filepath.Join(root, "receipts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "statements", "2026", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "receipts", "scan.pdf"), []byte("pdf-bytes"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "statements", "2026", "keep.txt"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	registerFiles(mux)
+	call := func(method, target string, withAuth bool) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, target, nil)
+		if withAuth {
+			req.Header.Set("Authorization", auth)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+	move := func(path, to, name string) *httptest.ResponseRecorder {
+		target := "/api/files/move?path=" + url.QueryEscape(path) + "&to=" + url.QueryEscape(to)
+		if name != "" {
+			target += "&name=" + url.QueryEscape(name)
+		}
+		return call(http.MethodPost, target, true)
+	}
+
+	// Auth and method gates match uploadFile.
+	if w := call(http.MethodPost, "/api/files/move?path=receipts/scan.pdf&to=statements/2026", false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("no-auth: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(http.MethodGet, "/api/files/move?path=receipts/scan.pdf&to=statements/2026", true); w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodPost {
+		t.Fatalf("GET: %d Allow=%q", w.Code, w.Body.String())
+	}
+
+	// Both ends confined (absolute, .., symlink out of root) and bad names.
+	parent := filepath.Dir(root)
+	if err := os.Symlink(parent, filepath.Join(root, "receipts", "out")); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"", "../x", "/absolute", "receipts/../../x", "receipts/out"} {
+		if w := move(path, "statements/2026", ""); w.Code != http.StatusBadRequest || !contains(w.Body.String(), "invalid path") {
+			t.Errorf("source %q: got %d %s, want 400 invalid path", path, w.Code, w.Body.String())
+		}
+	}
+	for _, to := range []string{"../x", "/absolute", "receipts/../../x", "receipts/out"} {
+		if w := move("receipts/scan.pdf", to, ""); w.Code != http.StatusBadRequest || !contains(w.Body.String(), "invalid path") {
+			t.Errorf("dest %q: got %d %s, want 400 invalid path", to, w.Code, w.Body.String())
+		}
+	}
+	for _, name := range []string{"a/b", `a\b`, `evil"`, "evil\r\n", strings.Repeat("a", maxNameBytes+1)} {
+		if w := move("receipts/scan.pdf", "statements/2026", name); w.Code != http.StatusBadRequest || !contains(w.Body.String(), "invalid_name") {
+			t.Errorf("name %q: got %d %s, want 400 invalid_name", name, w.Code, w.Body.String())
+		}
+	}
+	if w := call(http.MethodPost, "/api/files/move?path=receipts/scan.pdf&to=receipts&name=", true); w.Code != http.StatusBadRequest || !contains(w.Body.String(), "invalid_name") {
+		t.Fatalf("blank name: got %d %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Lstat(filepath.Join(parent, "scan.pdf")); !os.IsNotExist(err) {
+		_ = os.Remove(filepath.Join(parent, "scan.pdf"))
+		t.Fatal("escape moved a file outside the exports root")
+	}
+
+	// Only regular files move: folders and symlinks refuse, missing source 404.
+	if w := move("receipts", "statements/2026", ""); w.Code != http.StatusBadRequest || !contains(w.Body.String(), "not a file") {
+		t.Fatalf("folder source: %d %s", w.Code, w.Body.String())
+	}
+	if w := move("missing.pdf", "statements/2026", ""); w.Code != http.StatusNotFound || !contains(w.Body.String(), "not found") {
+		t.Fatalf("missing source: %d %s", w.Code, w.Body.String())
+	}
+	if err := os.Symlink(filepath.Join(root, "receipts", "scan.pdf"), filepath.Join(root, "receipts", "link.pdf")); err != nil {
+		t.Fatal(err)
+	}
+	if w := move("receipts/link.pdf", "statements/2026", ""); w.Code != http.StatusBadRequest || !contains(w.Body.String(), "not a file") {
+		t.Fatalf("symlink source: %d %s", w.Code, w.Body.String())
+	}
+
+	// Destination must exist and be a directory.
+	for _, to := range []string{"no-such-dir", "statements/2026/keep.txt"} {
+		if w := move("receipts/scan.pdf", to, ""); w.Code != http.StatusNotFound || !contains(w.Body.String(), "folder not found") {
+			t.Errorf("dest %q: got %d %s, want 404 folder not found", to, w.Code, w.Body.String())
+		}
+	}
+
+	// Same-target checks the full path: unchanged name refuses same_file,
+	// a different name in the same folder is a valid rename.
+	for _, target := range []struct{ to, name string }{
+		{"receipts", ""}, {"receipts", "scan.pdf"}, {"receipts/", "scan.pdf"},
+	} {
+		if w := move("receipts/scan.pdf", target.to, target.name); w.Code != http.StatusBadRequest || !contains(w.Body.String(), "same_file") {
+			t.Errorf("same target %v: got %d %s", target, w.Code, w.Body.String())
+		}
+	}
+	w := move("receipts/scan.pdf", "receipts", "scan-2026.pdf")
+	if w.Code != http.StatusOK {
+		t.Fatalf("rename: %d %s", w.Code, w.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("rename body: %v (%s)", err, w.Body.String())
+	}
+	if out["name"] != "scan-2026.pdf" || out["from"] != "receipts/scan.pdf" || out["to"] != "receipts" || out["path"] != "receipts/scan-2026.pdf" {
+		t.Fatalf("rename body: %v", out)
+	}
+	if w := move("receipts/scan-2026.pdf", "receipts", "scan.pdf"); w.Code != http.StatusOK {
+		t.Fatalf("rename back: %d %s", w.Code, w.Body.String())
+	}
+
+	// A taken destination name (file or folder) is 409, never replaced.
+	for _, name := range []string{"keep.txt", "sub"} {
+		if w := move("receipts/scan.pdf", "statements/2026", name); w.Code != http.StatusConflict || !contains(w.Body.String(), "file_exists") {
+			t.Errorf("collision %q: got %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	if kept, err := os.ReadFile(filepath.Join(root, "statements", "2026", "keep.txt")); err != nil || string(kept) != "keep" {
+		t.Fatalf("existing file touched: %q %v", kept, err)
+	}
+
+	// Move round trip: 200 with from/to/path, listings and bytes follow.
+	w = move("receipts/scan.pdf", "statements/2026", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("move: %d %s", w.Code, w.Body.String())
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("move body: %v (%s)", err, w.Body.String())
+	}
+	if out["name"] != "scan.pdf" || out["from"] != "receipts/scan.pdf" || out["to"] != "statements/2026" || out["path"] != "statements/2026/scan.pdf" {
+		t.Fatalf("move body: %v", out)
+	}
+	if moved, err := os.ReadFile(filepath.Join(root, "statements", "2026", "scan.pdf")); err != nil || string(moved) != "pdf-bytes" {
+		t.Fatalf("moved bytes: %q %v", moved, err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "receipts", "scan.pdf")); !os.IsNotExist(err) {
+		t.Fatal("source still exists after move")
+	}
+	w = call(http.MethodGet, "/api/files?path=receipts", true)
+	if w.Code != http.StatusOK || contains(w.Body.String(), "scan.pdf") {
+		t.Fatalf("source listing: %d %s", w.Code, w.Body.String())
+	}
+	w = call(http.MethodGet, "/api/files?path=statements/2026", true)
+	if w.Code != http.StatusOK || !contains(w.Body.String(), "scan.pdf") || !contains(w.Body.String(), "keep.txt") {
+		t.Fatalf("dest listing: %d %s", w.Code, w.Body.String())
+	}
+
+	// Move to root with a new name in the same call.
+	w = move("statements/2026/scan.pdf", "", "final.pdf")
+	if w.Code != http.StatusOK || !contains(w.Body.String(), `"to":"."`) || !contains(w.Body.String(), `"path":"final.pdf"`) {
+		t.Fatalf("move to root: %d %s", w.Code, w.Body.String())
+	}
+	if data, err := os.ReadFile(filepath.Join(root, "final.pdf")); err != nil || string(data) != "pdf-bytes" {
+		t.Fatalf("root target: %q %v", data, err)
+	}
+}
