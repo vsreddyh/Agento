@@ -271,7 +271,7 @@ func TestSleepDeliveryMarksAsleepImmediately(t *testing.T) {
 }
 
 func TestHeartbeatReasonReportedAndCleared(t *testing.T) {
-	r, _ := newTestRelay()
+	r, c := newTestRelay()
 	h := r.routes()
 	heartbeat := func(reason string) {
 		t.Helper()
@@ -327,6 +327,12 @@ func TestHeartbeatReasonReportedAndCleared(t *testing.T) {
 	if !strings.Contains(w.Body.String(), `"`+strings.Repeat("x", maxReasonBytes)+`"`) ||
 		strings.Contains(w.Body.String(), strings.Repeat("x", maxReasonBytes+1)) {
 		t.Fatalf("reason not capped: %s", w.Body.String())
+	}
+	// A reason must not outlive the heartbeat window as active=false.
+	c.advance(activeWindow + time.Second)
+	w = do(h, http.MethodGet, "/status", testToken)
+	if !strings.Contains(w.Body.String(), `"active":false`) || strings.Contains(w.Body.String(), `"reason"`) {
+		t.Fatalf("after window expiry: got %s", w.Body.String())
 	}
 }
 

@@ -30,8 +30,16 @@ log() { printf '[wol-agent] %s\n' "$*" >&2; }
 beat() {
   local reason=${1:-}
   if [[ -n "$reason" ]]; then
-    curl -fsS -m 5 -X POST -H "X-Wol-Token: $WOL_TOKEN" \
-      --data-urlencode "reason=$reason" "$URL/heartbeat" >/dev/null 2>&1 || true
+    # A refusal reason is the only way the app learns why sleep did not
+    # happen, so retry once on a transient relay failure.
+    for _ in 1 2; do
+      if curl -fsS -m 5 -X POST -H "X-Wol-Token: $WOL_TOKEN" \
+        --data-urlencode "reason=$reason" "$URL/heartbeat" >/dev/null 2>&1; then
+        return 0
+      fi
+      sleep 1
+    done
+    log "could not report reason to relay"
   else
     curl -fsS -m 5 -X POST -H "X-Wol-Token: $WOL_TOKEN" \
       "$URL/heartbeat" >/dev/null 2>&1 || true
@@ -71,12 +79,11 @@ backoff=1
 refusal=""
 log "polling $URL"
 while :; do
-  # A no-NIC refusal stays visible until a wired adapter is plugged in; other
-  # refusals (a failed suspend) are transient and clear on the next cycle.
-  if [[ -n "$refusal" ]]; then
-    if [[ "$refusal" != "$NO_NIC" ]] || wol_nic_ready; then
-      refusal=""
-    fi
+  # A no-NIC refusal stays visible until a wired adapter is plugged in. Other
+  # refusals (a failed suspend) clear after one full poll cycle with no new
+  # command, so the app's 5s status polling has time to see the reason.
+  if [[ "$refusal" == "$NO_NIC" ]] && wol_nic_ready; then
+    refusal=""
   fi
   beat "$refusal"
 
@@ -106,6 +113,11 @@ while :; do
       ;;
     204)
       backoff=1
+      # A completed poll cycle with no command clears a transient refusal
+      # (the no-NIC reason stays until an adapter is plugged in).
+      if [[ -n "$refusal" && "$refusal" != "$NO_NIC" ]]; then
+        refusal=""
+      fi
       ;;
     *)
       log "poll returned HTTP ${code:-none}; retrying in ${backoff}s"

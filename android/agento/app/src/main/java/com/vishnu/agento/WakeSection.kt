@@ -108,12 +108,13 @@ internal fun WakeSection() {
     // Sleep delivery marks the laptop inactive within a second, so the button
     // leaves "Working…" on the first 5s tick. A refused sleep (no wired WoL
     // adapter) instead reports a reason while staying active, so stop there
-    // too rather than waiting out the 90s fallback for a lost agent.
-    suspend fun waitForState(expected: Boolean): DeviceStatus? {
+    // too rather than waiting out the 90s fallback for a lost agent. A wake
+    // never stops on a refusal reason — only on the laptop actually waking.
+    suspend fun waitForState(expected: Boolean, stopOnReason: Boolean = false): DeviceStatus? {
         repeat(18) {
             delay(5_000)
             val next = DeviceApi(context).status().getOrNull() ?: return@repeat
-            if (next.active == expected || next.reason.isNotBlank()) return next
+            if (next.active == expected || (stopOnReason && next.reason.isNotBlank())) return next
         }
         return null
     }
@@ -142,7 +143,7 @@ internal fun WakeSection() {
             }
         } else {
             HintLine(
-                if (current.reason.isNotBlank()) current.reason
+                if (current.active && current.reason.isNotBlank()) current.reason
                 else if (current.active) "Device is active."
                 else "Device is inactive.",
             )
@@ -172,11 +173,11 @@ internal fun WakeSection() {
                             onFailure = { commandError = it.message ?: "Command failed" },
                         )
                         if (result.isSuccess) {
-                            val changed = waitForState(expected = !sleeping)
+                            val changed = waitForState(expected = !sleeping, stopOnReason = sleeping)
                             if (changed != null) {
                                 status = changed
                                 note = when {
-                                    changed.reason.isNotBlank() -> changed.reason
+                                    sleeping && changed.reason.isNotBlank() -> changed.reason
                                     changed.active -> "Device is awake."
                                     else -> "Device is asleep."
                                 }

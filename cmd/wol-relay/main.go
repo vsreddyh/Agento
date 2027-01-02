@@ -164,7 +164,13 @@ func cleanReason(raw string) string {
 func (r *relay) active() (bool, time.Time) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	return !r.asleep && !r.lastSeen.IsZero() && r.now().Sub(r.lastSeen) <= activeWindow, r.lastSeen
+	active := !r.asleep && !r.lastSeen.IsZero() && r.now().Sub(r.lastSeen) <= activeWindow
+	if !r.lastSeen.IsZero() && r.now().Sub(r.lastSeen) > activeWindow {
+		// A refusal reason must never outlive the agent's heartbeat window:
+		// /status should not pair active=false with an old reason.
+		r.reason = ""
+	}
+	return active, r.lastSeen
 }
 
 // reason returns the agent's last reported refusal note (empty: none).
