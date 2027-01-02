@@ -374,7 +374,7 @@ func TestEditTransactionRejectsBadEdits(t *testing.T) {
 	}
 	toTransfer := "transfer"
 	if _, err := s.EditTransaction(ctx, tid, nil, &toTransfer, nil, nil, nil, nil, nil); err == nil {
-		t.Fatal("type change to transfer without sending_to was accepted")
+		t.Fatal("type change was accepted")
 	}
 	dst := "Cash"
 	if _, err := s.EditTransaction(ctx, tid, nil, nil, nil, nil, &dst, nil, nil); err == nil {
@@ -431,12 +431,11 @@ func TestEditTransactionKeepsArchivedLegWhenUnmoved(t *testing.T) {
 	}
 }
 
-// Converting AWAY from a transfer drops the destination leg; resupplying
-// the same destination is the read-then-edit flow copying both legs back,
-// not a contradiction, so it is ignored rather than rejected. A different
-// destination on the way out, or converting INTO a transfer with none, is
-// still rejected.
-func TestEditTransactionConvertAwayFromTransfer(t *testing.T) {
+// A transaction's type is fixed once logged (#679): supplying the stored
+// type stays a valid no-op (the shipped app echoes it on every edit), while
+// a differing type is rejected before touching the row — no conversion can
+// reinterpret a category filed under another type or collapse transfer legs.
+func TestEditTransactionTypeIsImmutable(t *testing.T) {
 	s := testStore(t)
 	ctx := context.Background()
 	if _, err := s.CreateAccount(ctx, "HDFC", 100000); err != nil {
@@ -445,43 +444,65 @@ func TestEditTransactionConvertAwayFromTransfer(t *testing.T) {
 	if _, err := s.CreateAccount(ctx, "Savings", 0); err != nil {
 		t.Fatal(err)
 	}
-	tid, _, err := s.Insert(ctx, "2026-09-01", 20000, "transfer", "other", "HDFC", "Savings", "n", "", "")
+	expense, _, err := s.Insert(ctx, "2026-09-01", 10000, "expense", "groceries", "Cash", "", "n", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	toIncome := "income"
+	if _, err := s.EditTransaction(ctx, expense, nil, &toIncome, nil, nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "edit_transaction type cannot be changed") {
+		t.Fatalf("expense -> income: got %v", err)
+	}
+	toTransfer := "transfer"
+	dst := "Savings"
+	if _, err := s.EditTransaction(ctx, expense, nil, &toTransfer, nil, nil, &dst, nil, nil); err == nil || !strings.Contains(err.Error(), "edit_transaction type cannot be changed") {
+		t.Fatalf("expense -> transfer: got %v", err)
+	}
+	bogus := "nope"
+	if _, err := s.EditTransaction(ctx, expense, nil, &bogus, nil, nil, nil, nil, nil); err == nil || !strings.Contains(err.Error(), "type must be one of") {
+		t.Fatalf("unknown type: got %v", err)
+	}
+	// Same-value echo (including padded/case-varied spelling) is a no-op.
+	sameExpense := " EXPENSE "
+	if changed, err := s.EditTransaction(ctx, expense, nil, &sameExpense, nil, nil, nil, nil, nil); err != nil || changed {
+		t.Fatalf("echoing stored type: changed=%v err=%v", changed, err)
+	}
+	// Fields valid for the row's one type still edit normally.
+	newCat, note := "transport", "edited"
+	if changed, err := s.EditTransaction(ctx, expense, nil, &sameExpense, &newCat, nil, nil, nil, &note); err != nil || !changed {
+		t.Fatalf("edit on expense: changed=%v err=%v", changed, err)
+	}
+	rows, err := s.Match(ctx, map[string]any{"id": expense})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("re-read: %v %v", rows, err)
+	}
+	if rows[0]["type"] != "expense" || rows[0]["category"] != "transport" || rows[0]["note"] != "edited" {
+		t.Fatalf("edited expense row: %v", rows[0])
+	}
+	if _, ok := rows[0]["sending_to"]; ok {
+		t.Fatalf("expense gained sending_to: %v", rows[0])
+	}
+
+	// A transfer cannot become an expense either; its legs stay put.
+	tid, _, err := s.Insert(ctx, "2026-09-02", 20000, "transfer", "other", "HDFC", "Savings", "n", "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	toExpense := "expense"
 	sameDst := "Savings"
-	changed, err := s.EditTransaction(ctx, tid, nil, &toExpense, nil, nil, &sameDst, nil, nil)
-	if err != nil {
-		t.Fatalf("converting away while resupplying the old destination rejected: %v", err)
+	if _, err := s.EditTransaction(ctx, tid, nil, &toExpense, nil, nil, &sameDst, nil, nil); err == nil || !strings.Contains(err.Error(), "edit_transaction type cannot be changed") {
+		t.Fatalf("transfer -> expense: got %v", err)
 	}
-	if !changed {
-		t.Fatal("conversion reported no change")
+	if b := balances(t, s); b["HDFC"] != 80000 || b["Savings"] != 20000 {
+		t.Fatalf("rejected edit moved legs: %v", b)
 	}
-	if b := balances(t, s); b["HDFC"] != 80000 || b["Savings"] != 0 {
-		t.Fatalf("got %v — the transfer legs did not collapse into the expense leg", b)
+	// The transfer's own destination still moves, with the stored type echoed.
+	sameTransfer := "transfer"
+	newDst := "Cash"
+	if changed, err := s.EditTransaction(ctx, tid, nil, &sameTransfer, nil, nil, &newDst, nil, nil); err != nil || !changed {
+		t.Fatalf("move transfer destination: changed=%v err=%v", changed, err)
 	}
-	rows, err := s.Match(ctx, map[string]any{"id": tid})
-	if err != nil || len(rows) != 1 {
-		t.Fatalf("re-read: %v %v", rows, err)
-	}
-	if _, ok := rows[0]["sending_to"]; ok {
-		t.Fatalf("destination leg survived the conversion: %v", rows[0])
-	}
-
-	// A different destination on the way out is still a contradiction.
-	tid2, _, err := s.Insert(ctx, "2026-09-02", 5000, "transfer", "other", "HDFC", "Savings", "n", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	otherDst := "Cash"
-	if _, err := s.EditTransaction(ctx, tid2, nil, &toExpense, nil, nil, &otherDst, nil, nil); err == nil {
-		t.Fatal("converting away with a different destination was accepted")
-	}
-	// Converting INTO a transfer with no destination is still rejected.
-	toTransfer := "transfer"
-	if _, err := s.EditTransaction(ctx, tid, nil, &toTransfer, nil, nil, nil, nil, nil); err == nil {
-		t.Fatal("converting into a transfer without sending_to was accepted")
+	if b := balances(t, s); b["HDFC"] != 80000 || b["Savings"] != 0 || b["Cash"] != 10000 {
+		t.Fatalf("transfer legs after destination move: %v", b)
 	}
 }
 

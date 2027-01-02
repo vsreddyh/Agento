@@ -832,21 +832,25 @@ func (s *Store) RestoreTransaction(ctx context.Context, id string) (bson.M, erro
 // EditTransaction updates one row by id; the row changes in place and
 // balances follow from the ledger, so no separate rebalance step exists.
 // Nil means leave the field alone (the handler passes nil for absent or
-// whitespace-only inputs, like delete filters) — except converting
-// a row INTO a transfer, which still requires sending_to; at least one field
-// must be supplied (a same-value supply succeeds with changed:false). New
-// values validate exactly like Insert: positive int64-paise amounts, known
-// type/category, resolved accounts, transfer rules, real calendar
-// dates. A type/account/amount move changes the row; derived balances follow,
+// whitespace-only inputs, like delete filters); at least one field must be
+// supplied (a same-value supply succeeds with changed:false). A transaction's
+// type is fixed once logged (#679): supplying the stored type is a no-op (the
+// shipped app echoes it on every edit), while a differing type is rejected so
+// no edit can reinterpret a category filed under another type. New values
+// validate exactly like Insert for the row's one type: positive int64-paise
+// amounts, known category, resolved accounts, transfer rules, real calendar
+// dates. An account/amount move changes the row; derived balances follow,
 // so a move can never half-land — there is no second write to fail. A date
 // change just moves the row's date, and moving it after today in IST is
 // rejected (today is allowed) while resupplying the stored date stays a no-op
 // even for a legacy future-dated row; unflagged rows never expire, so any past
 // date stays put. Note is truncated like a write. Moving a leg TO an archived
 // account rejects, like a new log; resupplying the leg already on the row
-// does not (it is not a move, so the read-then-edit flow keeps working —
-// including converting AWAY from a transfer, where the resupplied destination
-// is ignored and the leg drops).
+// does not (it is not a move, so the read-then-edit flow keeps working).
+// Transfers require sending_to; on a non-transfer sending_to is rejected (a
+// legacy row converted before #679 keeps its stored sending_to untouched;
+// editing it drops that leg, and resupplying that exact old destination is
+// tolerated as part of the read-then-edit flow).
 // Archived legs stay editable in place like deletes do.
 func (s *Store) EditTransaction(ctx context.Context, id string, amountPaise *int64, typ, category, account, sendingTo, date, note *string) (bool, error) {
 	oid, err := primitive.ObjectIDFromHex(strings.TrimSpace(id))
@@ -889,10 +893,12 @@ func (s *Store) EditTransaction(ctx context.Context, id string, amountPaise *int
 		if !contains(txTypes, t) {
 			return false, fail("type must be one of %v", txTypes)
 		}
+		// Same-value echo stays valid so the shipped app (which sends the
+		// stored type on every edit) keeps working; any other value is a
+		// type change and is refused before touching the row.
 		if t != newType {
-			changed = true
+			return false, fail("edit_transaction type cannot be changed")
 		}
-		newType = t
 	}
 	if category != nil {
 		c, err := s.requireCategory(ctx, "edit_transaction", *category)
@@ -927,7 +933,6 @@ func (s *Store) EditTransaction(ctx context.Context, id string, amountPaise *int
 		}
 		newAcctOID = aoid
 	}
-	wantDst := sendingTo != nil
 	if newType == "transfer" {
 		if sendingTo != nil {
 			// Same rule as `account` above: naming the destination leg
@@ -954,13 +959,11 @@ func (s *Store) EditTransaction(ctx context.Context, id string, amountPaise *int
 		if newDstOID == newAcctOID {
 			return false, fail("transfer source and destination must differ")
 		}
-	} else if wantDst {
-		// Converting away from a transfer while resupplying the leg
-		// already on the row is not a contradiction: it is the
-		// read-then-edit flow copying both legs back before fixing the
-		// type. Same OID means "the old leg", so it is ignored — the
-		// drop below still applies. A different destination, or any
-		// sending_to on a row that never had one, is still rejected.
+	} else if sendingTo != nil {
+		// Type never changes, so any sending_to on a non-transfer is
+		// invalid. A legacy row converted before #679 may still carry its
+		// old destination: resupplying that exact leg (read-then-edit flow)
+		// is tolerated and the drop below cleans it; anything else rejects.
 		if !hadDst {
 			return false, fail("sending_to is only valid for transfers")
 		}

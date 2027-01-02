@@ -275,10 +275,12 @@ func moneyLogTransaction(w http.ResponseWriter, r *http.Request) {
 
 // moneyEditTransaction patches one row by id. Every field is optional and
 // null/absent means no change; blank means no change except on note, where
-// "" or whitespace-only is rejected (trimmed first, like the MCP verb). At
-// least one field must be supplied — the MCP verb rejects an empty edit
-// with the same sentence (the store itself would succeed with
-// changed:false).
+// "" or whitespace-only is rejected (trimmed first, like the MCP verb). A
+// transaction's type is fixed once logged (#679): echoing the stored type is
+// a no-op (the shipped app sends it on every edit), a differing type is
+// rejected by the store. At least one field must be supplied — the MCP verb
+// rejects an empty edit with the same sentence (the store itself would
+// succeed with changed:false).
 func moneyEditTransaction(w http.ResponseWriter, r *http.Request) {
 	if code, detail := authorize(r); code != 0 {
 		writeJSON(w, code, bson.M{"detail": detail})
