@@ -203,6 +203,18 @@ func TestMoneyWritesRoundTrip(t *testing.T) {
 	if code, _ := call(http.MethodPatch, "/api/money/transactions/"+tid, `{}`); code != http.StatusUnprocessableEntity {
 		t.Fatalf("empty edit: got %d, want 422", code)
 	}
+	// Type is immutable on edit (#679): echoing the stored type (as the
+	// shipped app does) stays valid, a differing type is 422 with the rule
+	// named, matching the MCP verb.
+	code, echoed := call(http.MethodPatch, "/api/money/transactions/"+tid,
+		`{"type":" EXPENSE ","note":"echoed"}`)
+	if code != http.StatusOK || echoed["changed"] != true {
+		t.Fatalf("same-type echo edit: got %d (%v)", code, echoed)
+	}
+	w := moneyCall(t, http.MethodPatch, "/api/money/transactions/"+tid, `{"type":"income"}`)
+	if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "edit_transaction type cannot be changed") {
+		t.Fatalf("type-change edit: got %d %s", w.Code, w.Body.String())
+	}
 
 	// Delete then double-delete: the second names the already-deleted row.
 	// Delete dry-runs by default (reports, deletes nothing); live delete,

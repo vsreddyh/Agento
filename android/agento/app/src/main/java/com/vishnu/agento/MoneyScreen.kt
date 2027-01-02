@@ -635,8 +635,9 @@ private fun MoneyTransactionsView(
             MoneyApi(context).editTransaction(
                 id = id,
                 amountPaise = draft.amountPaise,
-                type = draft.type,
-                category = draft.category,
+                // Type is immutable on edit (#679); a transfer's category is
+                // not meaningful, so leave it untouched too.
+                category = if (draft.type == "transfer") null else draft.category,
                 account = draft.account,
                 sendingTo = draft.sendingTo.ifBlank { null },
                 date = draft.date,
@@ -972,8 +973,10 @@ private data class MoneyDraft(
 )
 
 /**
- * Add/edit form for one transaction (log when [initial] is null). All
- * fields validate inline and Save stays disabled until the obvious
+ * Add/edit form for one transaction (log when [initial] is null). A
+ * transaction's type is fixed once logged (#679): editing shows a locked
+ * type label instead of a picker and omits `type` from the request (#667).
+ * All fields validate inline and Save stays disabled until the obvious
  * client-side misses are fixed: a parseable positive amount, an account,
  * a date, a note (#664: required on log; on edit an unchanged note is
  * omitted, so a pre-#664 untitled row stays editable without inventing
@@ -1062,15 +1065,22 @@ private fun MoneyTransactionDialog(
             modifier = Modifier.verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            PrefsSpinner(
-                title = "Type",
-                value = type,
-                options = MONEY_TYPES.map { it to moneyTypeLabel(it) },
-                onPick = {
-                    type = it
-                    if (it != "transfer") sendingTo = ""
-                },
-            )
+            if (initial == null) {
+                PrefsSpinner(
+                    title = "Type",
+                    value = type,
+                    options = MONEY_TYPES.map { it to moneyTypeLabel(it) },
+                    onPick = {
+                        type = it
+                        if (it != "transfer") sendingTo = ""
+                    },
+                )
+            } else {
+                MiuixText(
+                    "Type: ${moneyTypeLabel(type)} (locked when editing)",
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
             OutlinedTextField(
                 value = amountText,
                 onValueChange = { amountText = it },
@@ -1080,13 +1090,15 @@ private fun MoneyTransactionDialog(
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 modifier = Modifier.fillMaxWidth(),
             )
-            PrefsSpinner(
-                title = "Category",
-                value = category,
-                options = (categories.ifEmpty { listOf("other") } + category)
-                    .distinct().map { it to it },
-                onPick = { category = it },
-            )
+            if (type != "transfer") {
+                PrefsSpinner(
+                    title = "Category",
+                    value = category,
+                    options = (categories.ifEmpty { listOf("other") } + category)
+                        .distinct().map { it to it },
+                    onPick = { category = it },
+                )
+            }
             PrefsSpinner(
                 title = "Account",
                 value = account,

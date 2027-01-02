@@ -410,11 +410,11 @@ class MoneyApi(context: Context) {
     /** Edits one transaction by id; null/absent fields are left alone and
      * blank values are passed through (the server treats whitespace-only
      * as no-change — except a blank note, which it rejects, #664).
+     * A row's type is fixed once logged (#679), so no `type` is sent here.
      * Returns true when the row actually changed. */
     suspend fun editTransaction(
         id: String,
         amountPaise: Long? = null,
-        type: String? = null,
         category: String? = null,
         account: String? = null,
         sendingTo: String? = null,
@@ -423,7 +423,6 @@ class MoneyApi(context: Context) {
     ): Result<Boolean> = withContext(Dispatchers.IO) {
         val body = JSONObject()
         if (amountPaise != null) body.put("amount_paise", amountPaise)
-        if (type != null) body.put("type", type)
         if (category != null) body.put("category", category)
         if (account != null) body.put("account", account)
         if (sendingTo != null) body.put("sending_to", sendingTo)

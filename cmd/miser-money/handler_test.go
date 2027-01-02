@@ -501,6 +501,46 @@ func TestEditTransactionRejectsFutureDateMove(t *testing.T) {
 	}
 }
 
+// Type is immutable once logged (#679): the store enforces it on the edit
+// path, so a differing type is rejected with the rule named while the
+// stored type is tolerated as a no-op (the shipped app echoes it).
+func TestEditTransactionRejectsTypeChange(t *testing.T) {
+	withTestStore(t)
+	text, errMsg := callTool(t, "log_transaction", map[string]any{
+		"type": "expense", "amount_paise": 10000, "account": "Cash", "date": "2020-01-01", "note": "t",
+	})
+	if errMsg != "" {
+		t.Fatalf("log: %s", errMsg)
+	}
+	var logged struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal([]byte(text), &logged); err != nil || logged.ID == "" {
+		t.Fatalf("log result has no id: %v (%s)", err, text)
+	}
+	for _, args := range []map[string]any{
+		{"id": logged.ID, "type": "income"},
+		{"id": logged.ID, "type": "transfer", "sending_to": "Cash"},
+	} {
+		_, errMsg = callTool(t, "edit_transaction", args)
+		if errMsg == "" || !strings.Contains(errMsg, "edit_transaction type cannot be changed") {
+			t.Errorf("type change %v: got %q", args, errMsg)
+		}
+	}
+	text, errMsg = callTool(t, "edit_transaction", map[string]any{
+		"id": logged.ID, "type": "expense", "date": "2020-02-01",
+	})
+	if errMsg != "" {
+		t.Fatalf("echoing stored type on edit: %s", errMsg)
+	}
+	var edited struct {
+		Transaction map[string]any `json:"transaction"`
+	}
+	if err := json.Unmarshal([]byte(text), &edited); err != nil || edited.Transaction["type"] != "expense" {
+		t.Fatalf("edit readback: %v (%s)", err, text)
+	}
+}
+
 // The delete date filter is validated like writes/reads, before any store
 // touch: a padded or non-calendar date must fail instead of silently matching
 // nothing as `would_delete: 0`.
