@@ -60,6 +60,13 @@ func resolveExport(rel string) (string, error) {
 		target = filepath.Dir(target)
 	}
 	resolved, err := filepath.EvalSymlinks(target)
+	if err != nil && os.IsNotExist(err) {
+		// Lstat saw an entry (a dangling symlink planted over SSH):
+		// EvalSymlinks cannot resolve it, so confine its parent. The
+		// caller's Lstat/Mkdir sees the symlink itself as a taken name —
+		// never follows it outside the exports root.
+		resolved, err = filepath.EvalSymlinks(filepath.Dir(target))
+	}
 	if err != nil {
 		return "", err
 	}
@@ -211,6 +218,56 @@ func deleteFile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, bson.M{"name": info.Name()})
 }
 
+// createFolder handles POST /api/files/folder?path=<existing dir>&name=<bare
+// name> (#682): one level only, no recursion, never a delete/rename/move.
+// The parent must already exist and be a directory; the name goes through
+// cleanFileName, and the joined target is re-checked against the exports root
+// just like uploadFile does. os.Mkdir refuses any existing entry (folder,
+// file, or dangling symlink planted over SSH) with 409 folder_exists instead
+// of replacing or reusing it.
+func createFolder(w http.ResponseWriter, r *http.Request) {
+	if code, detail := authorize(r); code != 0 {
+		writeJSON(w, code, bson.M{"detail": detail})
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		writeJSON(w, http.StatusMethodNotAllowed, bson.M{"detail": "POST only"})
+		return
+	}
+	dir, err := resolveExport(r.URL.Query().Get("path"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, bson.M{"detail": "invalid path"})
+		return
+	}
+	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		writeJSON(w, http.StatusNotFound, bson.M{"detail": "folder not found"})
+		return
+	}
+	name, err := cleanFileName(r.URL.Query().Get("name"))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, bson.M{"detail": err.Error()})
+		return
+	}
+	// Belt-and-braces confinement on the joined target, the same check
+	// uploadFile applies after joining a validated name.
+	if _, err := resolveExport(joinRel(r.URL.Query().Get("path"), name)); err != nil {
+		writeJSON(w, http.StatusBadRequest, bson.M{"detail": "invalid path"})
+		return
+	}
+	target := filepath.Join(dir, name)
+	if err := os.Mkdir(target, 0o755); err != nil {
+		if os.IsExist(err) {
+			writeJSON(w, http.StatusConflict, bson.M{"detail": "folder_exists: the name is taken"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, bson.M{"detail": "cannot create folder"})
+		return
+	}
+	rel, _ := filepath.Rel(exportsRoot(), dir)
+	writeJSON(w, http.StatusOK, bson.M{"name": name, "path": filepath.ToSlash(rel)})
+}
+
 // registerFiles wires this domain's routes. One function per file so main stays a
 // list of domains, not a list of paths (#171).
 //
@@ -235,6 +292,7 @@ func registerFiles(mux *http.ServeMux) {
 	mux.HandleFunc("/api/files/download", downloadFile)
 	mux.HandleFunc("/api/files/upload", uploadFile)
 	mux.HandleFunc("/api/files/delete", deleteFile)
+	mux.HandleFunc("/api/files/folder", createFolder)
 }
 
 // cleanFileName validates a user-supplied file name: a bare base name, no
@@ -246,17 +304,20 @@ func registerFiles(mux *http.ServeMux) {
 // the download's Content-Disposition header, and a `"` or CR/LF in it would
 // break or inject that header on every later download of the file.
 func cleanFileName(name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if name == "" || name == "." || name == ".." {
-		return "", errBadName
-	}
-	if strings.ContainsRune(name, 0) || strings.ContainsAny(name, `/\`) {
-		return "", errBadName
-	}
+	// Reject quotes and ASCII controls before TrimSpace: trimming would
+	// otherwise silently accept a padded CR/LF or tab instead of refusing
+	// the same characters it rejects in the middle of the name.
 	for _, r := range name {
 		if r == '"' || r < 0x20 || r == 0x7F {
 			return "", errBadName
 		}
+	}
+	name = strings.TrimSpace(name)
+	if name == "" || name == "." || name == ".." {
+		return "", errBadName
+	}
+	if strings.ContainsAny(name, `/\`) {
+		return "", errBadName
 	}
 	// The staging prefix is reserved: a file literally named .upload-*
 	// would store fine but never list (listFiles filters the prefix), so

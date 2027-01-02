@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"crypto/rand"
+	"encoding/json"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -29,6 +30,14 @@ func TestResolveExport(t *testing.T) {
 		if _, err := resolveExport(bad); err == nil {
 			t.Fatalf("expected rejection for %q", bad)
 		}
+	}
+	// A dangling symlink is confined by its parent, so createFolder can
+	// see it as a taken name (409) instead of an invalid path (400).
+	if err := os.Symlink(filepath.Join(root, "nowhere"), filepath.Join(root, "dangling")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolveExport("dangling"); err != nil {
+		t.Fatalf("dangling symlink: %v", err)
 	}
 }
 
@@ -203,6 +212,7 @@ func TestUploadRejectsEscapes(t *testing.T) {
 		// quotes and controls never become stored names.
 		"/api/files/upload?path=&name=evil%22.txt",
 		"/api/files/upload?path=&name=evil%0D%0A.txt",
+		"/api/files/upload?path=&name=%0Devil.txt",
 		"/api/files/upload?path=&name=evil%7F.txt",
 		// The staging prefix is reserved: such a file would store but
 		// never list — reclaimable only by exact-path DELETE, not from
@@ -418,5 +428,142 @@ func TestDeleteFile(t *testing.T) {
 	// Deleting twice is 404, not 500.
 	if w := del(http.MethodDelete, "sub/gone.txt", true); w.Code != http.StatusNotFound {
 		t.Fatalf("repeat: %d %s", w.Code, w.Body.String())
+	}
+}
+
+// createFolder wires through registerFiles (#682): one level in an existing
+// parent, bare validated name, confined to the exports root, no overwrite.
+func TestCreateFolder(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("EXPORTS_DIR", root)
+	t.Setenv("PASSWORD", "test-secret-12345678")
+	auth := "Bearer test-secret-12345678"
+	if err := os.MkdirAll(filepath.Join(root, "receipts"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "receipts", "scan.bin"), []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	registerFiles(mux)
+	call := func(method, target string, withAuth bool) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, target, nil)
+		if withAuth {
+			req.Header.Set("Authorization", auth)
+		}
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+	folder := func(dir, name string) *httptest.ResponseRecorder {
+		return call(http.MethodPost, "/api/files/folder?path="+url.QueryEscape(dir)+"&name="+url.QueryEscape(name), true)
+	}
+
+	// Auth and method gates match uploadFile.
+	if w := call(http.MethodPost, "/api/files/folder?path=receipts&name=2027", false); w.Code != http.StatusUnauthorized {
+		t.Fatalf("no-auth: %d %s", w.Code, w.Body.String())
+	}
+	if w := call(http.MethodGet, "/api/files/folder?path=receipts&name=2027", true); w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodPost {
+		t.Fatalf("GET: %d Allow=%q", w.Code, w.Header().Get("Allow"))
+	}
+	if _, err := os.Lstat(filepath.Join(root, "receipts", "2027")); !os.IsNotExist(err) {
+		t.Fatal("gated request created a folder")
+	}
+
+	// Create + list round trip: 200 with name and relative parent, empty dir.
+	w := folder("receipts", "2027")
+	if w.Code != http.StatusOK {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	var out map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &out); err != nil {
+		t.Fatalf("create body: %v (%s)", err, w.Body.String())
+	}
+	if out["name"] != "2027" || out["path"] != "receipts" {
+		t.Fatalf("create body: %v", out)
+	}
+	entries, err := os.ReadDir(filepath.Join(root, "receipts", "2027"))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("new folder: entries=%d err=%v", len(entries), err)
+	}
+	w = call(http.MethodGet, "/api/files?path=receipts", true)
+	if w.Code != http.StatusOK {
+		t.Fatalf("list after create: %d %s", w.Code, w.Body.String())
+	}
+	var listed struct {
+		Dirs  []map[string]any `json:"dirs"`
+		Files []map[string]any `json:"files"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &listed); err != nil {
+		t.Fatalf("list body: %v (%s)", err, w.Body.String())
+	}
+	if len(listed.Dirs) != 1 || listed.Dirs[0]["name"] != "2027" || len(listed.Files) != 1 || listed.Files[0]["name"] != "scan.bin" {
+		t.Fatalf("list after create: %v", listed)
+	}
+	// Root parent works too (relative path "." like upload/list).
+	if w := folder("", "top"); w.Code != http.StatusOK || !contains(w.Body.String(), `"path":"."`) {
+		t.Fatalf("root folder: %d %s", w.Code, w.Body.String())
+	}
+
+	// Parent must exist and be a directory.
+	for _, dir := range []string{"no-such-dir", "receipts/scan.bin"} {
+		w = folder(dir, "child")
+		if w.Code != http.StatusNotFound || !contains(w.Body.String(), "folder not found") {
+			t.Fatalf("parent %q: %d %s", dir, w.Code, w.Body.String())
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(root, "no-such-dir")); !os.IsNotExist(err) {
+		t.Fatal("missing parent was created")
+	}
+
+	// Taken names: existing folder, existing file, and dangling symlink.
+	if w := folder("receipts", "2027"); w.Code != http.StatusConflict || !contains(w.Body.String(), "folder_exists") {
+		t.Fatalf("duplicate folder: %d %s", w.Code, w.Body.String())
+	}
+	if w := folder("receipts", "scan.bin"); w.Code != http.StatusConflict || !contains(w.Body.String(), "folder_exists") {
+		t.Fatalf("file collision: %d %s", w.Code, w.Body.String())
+	}
+	if kept, err := os.ReadFile(filepath.Join(root, "receipts", "scan.bin")); err != nil || string(kept) != "keep" {
+		t.Fatalf("existing file touched: %q %v", kept, err)
+	}
+	dangling := filepath.Join(root, "receipts", "dangling")
+	if err := os.Symlink(filepath.Join(root, "nowhere"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if w := folder("receipts", "dangling"); w.Code != http.StatusConflict || !contains(w.Body.String(), "folder_exists") {
+		t.Fatalf("dangling symlink: %d %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Lstat(dangling); err != nil {
+		t.Fatalf("dangling symlink replaced: %v", err)
+	}
+
+	// Invalid bare names (including staging prefix and >255 bytes).
+	badNames := []string{"", ".", "..", "a/b", `a\b`, `evil"`, "evil\r\n", "evil\x7f", ".upload-x", strings.Repeat("a", maxNameBytes+1)}
+	for _, name := range badNames {
+		w = folder("receipts", name)
+		if w.Code != http.StatusBadRequest || !contains(w.Body.String(), "invalid_name") {
+			t.Errorf("name %q: got %d %s, want 400 invalid_name", name, w.Code, w.Body.String())
+		}
+	}
+	entries, err = os.ReadDir(filepath.Join(root, "receipts"))
+	if err != nil || len(entries) != 3 { // 2027, scan.bin, dangling + nothing else
+		t.Fatalf("invalid names created entries: %v %v", entries, err)
+	}
+
+	// Path confinement: absolute, .., and a symlink out of the exports root.
+	parent := filepath.Dir(root)
+	if err := os.Symlink(parent, filepath.Join(root, "receipts", "out")); err != nil {
+		t.Fatal(err)
+	}
+	for _, dir := range []string{"../x", "/absolute", "receipts/../../x", "receipts/out"} {
+		w = folder(dir, "evil")
+		if w.Code != http.StatusBadRequest || !contains(w.Body.String(), "invalid path") {
+			t.Errorf("path %q: got %d %s, want 400 invalid path", dir, w.Code, w.Body.String())
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(parent, "evil")); !os.IsNotExist(err) {
+		_ = os.Remove(filepath.Join(parent, "evil"))
+		t.Fatal("escape created outside the exports root")
 	}
 }
